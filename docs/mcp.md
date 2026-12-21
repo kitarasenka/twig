@@ -4,28 +4,17 @@
 agents such as Claude Code, Codex and Cursor can use it to read structured context from
 the Git repositories you connected in 🌱 Twig, and to see what is selected in its window.
 
-It is **not** a wrapper around the `git` CLI. A tool is here only if it saves an agent
-something over running git itself (fewer tokens, fewer calls) or gives it something git
-can't: what you selected in 🌱 Twig, or your confirmation of a commit. Anything git already
-answers compactly, such as a commit list (`git log --oneline`) or one file's diff
-(`git diff -- <path>`), is left to git. The tools answer from 🌱 Twig's own Git layer, the
-same readers the graph, staging screen and commit panel use:
+The tools use the same Git readers as Twig's history, staging and commit views.
+Start with `get_workspace_context` when you need to identify a repository. When the
+repository is clear you can call a tool directly.
 
-- **One call for all changes.** `list_changes` with `diffs: true` returns every changed file
-  with its patch. Lock files, minified output and very large files are listed with their
-  line counts and the `git diff` that reads them instead of being inlined, so a 12 MB
-  generated file costs one line.
-- **One call for a commit.** `get_commit` returns the message and every file's patch the
-  same way, so explaining a commit doesn't need a second call.
-- **Plain text, in git's own shapes.** File lists look like `M +2 -1 src/app.js`; diffs are
-  ordinary unified hunks. Nothing is escaped into JSON strings, so an answer is no larger
-  than the same information from `git diff --numstat` plus `git diff`, and usually smaller,
-  because the per-file `diff --git` / `index` / `---` / `+++` headers are left out.
-- **Search that filters, not just repackages.** `git log -S foo -p` hands back every hunk of
-  every file that matched; `search_history` returns only a few lines around each changed line
-  that contains `foo`. `get_blame` turns one line per source line into one line per run of
-  lines from the same commit, with each commit's subject once. See
-  [Searching history and blame](#searching-history-and-blame).
+- `list_changes` and `get_commit` give file counts and optional unified patches.
+  [Limit the files](#selecting-files) before reading patches to spend the available
+  space on the code you need.
+- `search_history` can return just the matching commits or add short excerpts
+  around the changed lines. `get_blame` groups consecutive lines by commit.
+- A focused Git command can still be the shortest answer. See the
+  [token measurements](#measuring-token-use) for examples.
 
 Reading is all an agent can do on its own. The writes, [`propose_commit`](#proposing-a-commit)
 and [`new_version`](#a-new-version), are off unless you allow them, and even then they only
@@ -142,11 +131,100 @@ only when it has control characters, quotes, leading/trailing spaces or ` -> `.
 | Tool | Arguments | Returns |
 |---|---|---|
 | `get_workspace_context` | `repository?` | JSON. Name and path, branch (head, upstream, ahead/behind), operation in progress (merge, rebase, cherry-pick, revert, am) with conflict count, counts of staged/unstaged/untracked/conflicted/modified/added/deleted/renamed files, the selection in 🌱 Twig, and `repositories`: the other connected repositories (`name`, `path`, `openInTwig`, `available: false` when missing, `demo`). Usually under 800 bytes. With no repository to read, it still answers, with `repository: null`, the `reason` and the list. |
-| `list_changes` | `repository?`, `diffs` (false), `contextLines` (0–20, 3), `maxBytes` (4096–100000, 60000), `limit` (1–1000, 200), `cursor?` | Text. The branch and counts, then the files grouped `staged:` / `unstaged:` / `untracked:`, one line each. A file changed in both the index and on disk appears on both sides. With `diffs: true`, each file's patch follows its line — see [What `diffs: true` leaves out](#what-diffs-true-leaves-out). Paginated: a last line names the next `cursor`. |
-| `get_commit` | `hash`, `diffs` (true), `contextLines` (0–20, 3), `maxBytes` (4096–100000, 60000), `repository?` | Text: full hash and subject, author, committer date if different, parents, the message body, then every changed file as `## M +3 -1 path` with its patch against the first parent (a merge says `against the first parent`). Left out the same way as `list_changes`, with `git show --format= <hash> -- <path>` to read it. `diffs: false` lists the files only. `hash` may be short, or a revision such as `HEAD~2` or a tag. |
-| `search_history` | `query`, `mode` (code, regex, message, author; code), `path?`, `branch?` (null = HEAD), `all` (false), `limit` (1–50, 10), `contextLines` (0–10, 3), `cursor?`, `repository?` | Text. Commits newest first, one line each; for `code` and `regex`, each matching file as `## M +3 -1 path` and small hunks around the matching lines. See [Searching history and blame](#searching-history-and-blame). |
+| `list_changes` | `repository?`, `paths?`, `excludePaths?`, [`outline?`, `hunks?`, `snapshot?`, `since?`](#incremental-review), `diffs` (false), `contextLines` (0–20, 3), `maxBytes` (4096–100000, 60000), `limit` (1–1000, 200), `cursor?` | Text. The branch and counts, then the files grouped `staged:` / `unstaged:` / `untracked:`, one line each. A file changed in both the index and on disk appears on both sides. With `diffs: true`, each file's patch follows its line — see [What `diffs: true` leaves out](#what-diffs-true-leaves-out). Paginated: a last line names the next `cursor`. |
+| `get_commit` | `hash`, `paths?`, `excludePaths?`, [`outline?`, `hunks?`](#incremental-review), `diffs` (true), `contextLines` (0–20, 3), `maxBytes` (4096–100000, 60000), `repository?` | Text: full hash and subject, author, committer date if different, parents, the message body, then every changed file as `## M +3 -1 path` with its patch against the first parent (a merge says `against the first parent`). Left out the same way as `list_changes`, with `git show --format= <hash> -- <path>` to read it. `diffs: false` lists the files only. `hash` may be short, or a revision such as `HEAD~2` or a tag. |
+| `search_history` | `query`, `diffs` (true), `mode` (code, regex, message, author; code), `path?`, `branch?` (null = HEAD), `all` (false), `limit` (1–50, 10), `contextLines` (0–10, 3), `cursor?`, `repository?` | Text. Commits newest first, one line each. With diffs enabled, `code` and `regex` also show each matching file as `## M +3 -1 path` and small hunks around the matching lines. See [Searching history and blame](#searching-history-and-blame). |
 | `get_blame` | `path`, `startLine?`, `endLine?`, `revision?` (null = the file on disk), `code` (false), `repository?` | Text. Runs of lines from the same commit (`40-58 a1b2c3d4e5f6`, `61 uncommitted`), then `commits:` — hash, date, author and subject of each, newest first. With `code: true`, each line's text under its run, after a tab. |
 | `get_ui_context` | — | What the person is looking at in 🌱 Twig: `repository`, `view` (history, changes, staging, compare, file-history, blame, conflict, branches, stashes, reflog, worktrees, submodules, maintenance, automations), `selectedCommit`, `selectedCommits`, `compare`, `selectedFile` (`path`, `commit`, `side`). `selectedBranch` and `selectedHunk` are always null, because 🌱 Twig doesn't track either. |
+
+### Selecting files
+
+Both `list_changes` and `get_commit` accept `paths` and `excludePaths`, with or without
+diffs. Omit both to see all files. Each supplied array holds 1–200 literal,
+repository-relative file or directory names. Use `/` between components, never
+absolute paths or `..`. A folder matches its descendants. Wildcards and Git
+pathspec syntax are treated as ordinary characters.
+
+```json
+{"name":"list_changes","arguments":{"diffs":true,"paths":["main","README.md"],"excludePaths":["main/vendor"]}}
+```
+
+```json
+{"name":"get_commit","arguments":{"hash":"HEAD","paths":["main/mcp/","docs/mcp.md"],"diffs":false}}
+```
+
+Exclusions win. For a rename shown as a pair, either name can match or exclude
+the pair. The working tree still lists both staged and unstaged changes to the
+same file. Filtering applies to file rows, counts, pagination, patch reads and
+the byte budget. It leaves the commit message intact. A filtered response with
+zero matches tells you only about the selection. Repeat the same filters with
+each cursor. These filters never change which files a commit proposal covers.
+
+### Incremental review
+
+Set `TWIG_MCP_PROFILE` in the environment of the stdio bridge and reconnect
+the client. Existing configurations use `full`. A profile restricts the tool
+list and calls on that connection. The app's write setting and confirmation
+dialog still apply. A misspelled profile stops the bridge at startup.
+
+| Profile | Exposed tools | Schemas and instructions in `o200k_base` |
+| --- | --- | ---: |
+| `changes` | `list_changes` | 391 |
+| `review` | `list_changes`, `get_commit` | 708 |
+| `read` | All six readers | 1,317 |
+| `full` | All nine tools | 1,758 |
+
+For example, add `"TWIG_MCP_PROFILE": "review"` to the generated JSON
+configuration's `env` object. Preserve `ELECTRON_RUN_AS_NODE`. In the Codex
+TOML snippet put `TWIG_MCP_PROFILE = "review"` next to `ELECTRON_RUN_AS_NODE`
+in the same environment table.
+
+Both `list_changes` and `get_commit` accept `outline: true`. The overview
+labels visible declarations, imports and exports from the patch and Git
+headings. It groups repeated edits, common identifier substitutions and
+locale JSON files with the same changed keys. These are textual hints.
+An edit inside a function may only have a line number, and the same key can
+have a different translation in each file. Each path keeps its own references.
+Commit overviews omit the message body.
+
+```json
+{"name":"list_changes","arguments":{"outline":true,"paths":["main"]}}
+```
+
+Use the returned ID and hunk numbers in place of the examples below. A frozen
+read returns the exact selected portions of that snapshot even after a later
+edit. Use the original tool and repository. For `get_commit` repeat the same
+hash or a revision resolving to it. The file headers give whole-file counts.
+Pure additions or deletions are split into blocks of at most 50 lines.
+
+```json
+{"name":"list_changes","arguments":{"hunks":"s123456789012:1,3-5"}}
+```
+
+Only `list_changes` accepts `snapshot: true` and `since`. To start with a
+regular file list or full patches, use `snapshot: true` with `diffs` off or
+on. An overview already captures the snapshot. After a change pass the last
+ID and the same path filters. Every successful comparison returns a new ID.
+
+```json
+{"name":"list_changes","arguments":{"since":"s123456789012","paths":["main"],"contextLines":1}}
+```
+
+- `delta` compares text with the earlier snapshot on the same side. `current`
+  shows the current Git patch for a new entry or a changed base, for example
+  after staging. `cleared` means a path left that side, including on a revert.
+- `unverified` marks files without a comparable patch, including binaries,
+  lock files and conflicts. They can recur even with identical counts. Read
+  omitted changes separately before relying on complete coverage.
+- Snapshots cover one complete selection. Narrow `paths` or raise `limit`
+  instead of paging. Use `hunks` separately from path filters, `since` and
+  `outline`. A request accepts up to 100 numbers. Increase `maxBytes` or
+  request fewer hunks when the selected text is too large.
+- Each connection keeps up to four snapshots and 2 MiB of serialized data
+  in RAM. Old entries expire first. Reconnects, switching repositories and
+  changed HEAD or branch for `since` require a fresh baseline. On
+  `SNAPSHOT_EXPIRED` start again. A snapshot never writes a Git object,
+  changes the index or stores files on disk.
 
 ### What `diffs: true` leaves out
 
@@ -176,7 +254,15 @@ Git quotes in a patch header are read one by one.
 
 ### Searching history and blame
 
-`search_history` answers "when was this added or removed" without whole diffs:
+Use `diffs: false` to get only commit hashes, dates, authors and subjects.
+Git applies the same `-S` or `-G` search and returns headers directly. Twig
+skips the patch read. Branch, path, limit and cursor work in both modes.
+
+```json
+{"name":"search_history","arguments":{"query":"readPreviousTag","diffs":false,"path":"main"}}
+```
+
+Omit `diffs` to include short excerpts of the matching code.
 
 ```text
 HEAD: commits where "readPreviousTag" was added or removed, newest first:
@@ -222,6 +308,106 @@ lines not committed yet are `uncommitted`. The code itself is left out unless `c
 an agent has usually read the file already. Runs past about 60 KB end the answer with the
 `startLine` to continue from. Files over 50 000 lines need `startLine`/`endLine`.
 
+### Measuring token use
+
+Run `node scripts/mcp-tokens.mjs --o200k --twig-only` after `npm ci` in a full clone.
+It uses the local `js-tiktoken` development dependency and needs no model or API key.
+The three changes come from `fdfdeb6`, `5bb7b12` and `672a8b8`. History queries use
+`c61ac19`. Omit `--twig-only` to add the dependency and animation examples if a
+local `~/projects/garden` clone contains `dde8126` and `1e5b2ff`.
+
+The script restores each change as unstaged and untracked files in a temporary
+clone, then reads the original commit by hash. The [public comparison](https://kitarasenka.github.io/twig/mcp.html#tokens)
+covers these cases.
+
+| Task | Ordinary Git | Compact Git | Twig |
+| --- | --- | --- | --- |
+| Summary | `status` and `diff --stat` | `status -sb -uall && git diff --numstat` | `list_changes` |
+| Commit message | summary, diff, 10 subjects and new files | short status, `diff --no-prefix`, same subjects and new files | `list_changes` with diffs, missing files and the same subjects |
+| Review a commit | `show` | `show --no-prefix` | `get_commit` and missing patches |
+| One folder | `diff -- folder` and new files | add `--no-prefix` | `list_changes` with `paths` and diffs |
+| Code history | `log -S … -p` | short author, date and subject, then `grep -E -C3` on headers and matching changed lines | `search_history` |
+| Commit history | `log -S …` | `log -S … --format='%h %as %an %s'` | `search_history` with `diffs: false` |
+| Line history | `blame` and `log -1` for each commit | `blame --porcelain` grouped by `awk` and one `show -s` for all subjects | `get_blame` without code |
+
+Full patch tasks read omitted files, including lock files, with the commands
+Twig suggests. Search filters can retain different lines of context. Ordinary
+blame includes source and full messages, while the compact comparison and
+Twig return ranges and subjects. Calls count agent requests. A shell pipeline
+counts as one request, as does a tool that runs several Git commands.
+
+The local run saves commands, outputs, schemas and reports under
+`artifacts/mcp-tokens-o200k/`. `twig` measures one task with tools available.
+`firstWithReadTools` adds `startup.readStartup` once for the six schemas marked
+`readOnlyHint` and one copy of the server instructions. `startup.fullStartup`
+is the alternative with all nine schemas. The shell is assumed available.
+Tool discovery, deferred loading, repeated instructions, caching, model replies
+and optional `get_workspace_context` calls vary by client. These counts estimate
+context size. Actual billing depends on the client and model.
+
+#### Reading the comparison table
+
+Choose ordinary or compact Git as the baseline. Both use the same revisions.
+The first Twig column assumes the tools are available. The second adds the read
+schemas and shared instructions to that request. In each column the difference
+is `Twig − Git`, and the percentage is `100 × (Twig − Git) / Git`. Negative
+values mean fewer tokens. A smaller difference against compact Git shows how
+much of the initial saving a shell filter or a short format already provides.
+
+For example, the 28-file summary takes 463 tokens with compact Git and 338
+with Twig. That saves 125 tokens (27.0%) once loaded. With setup, the same
+first request costs 1,655 tokens, or 1,192 more than compact Git. Eleven
+summaries at that rate cost 5,093 for Git and `1,317 + 11 × 338 = 5,035`
+for Twig. With the `changes` profile four summaries cost `391 + 4 × 338 = 1,743`
+against 1,852 with compact Git.
+
+The footer adds each task once and charges setup once across the whole set.
+It computes the percentage from the two totals. Each individual first-request
+cell models a separate session. Workloads with more full patches or fewer
+history searches will have different totals.
+
+For a selected folder, `wholeTree` in the local token snapshot gives the cost
+of `list_changes` with all patches including follow-up reads. It excludes the
+log used to prepare a commit message. Comparing it with `twig` in that row
+measures the effect of narrowing the task within Twig. In the Git comparison
+both sides read the same folder.
+
+A full local run also writes `benchmark.json` with numeric results and scenario metadata. To refresh
+the site, review the numbers and copy that file to `site/mcp-benchmark.json`
+before running `npm run build:site`. Use `--only=changes` or `--only=search`
+for individual reports. Without a counting flag the script reports bytes.
+The separate `--count` mode sends the texts to Claude via `claude -p`.
+
+#### Multi-step sessions
+
+Run `node scripts/mcp-tokens.mjs --o200k --only=sessions` for two local
+12-step replays. The full `--o200k` run includes both. The script restores
+`672a8b8` over its parent in disposable clones. It opens a real MCP session
+for each scenario and counts each request and response, including follow-up
+reads, plus the selected tool schemas and instructions once. Edits are
+scripted. No language model is making decisions during the replay.
+
+- `changes` reads the initial 28-file patch, performs ten successive edits
+  in tracked and new files, and reads the final status.
+- `review` requests a commit outline and a hunk, a worktree outline and two
+  hunks, checks six edits and reads status. Three sample locale files exercise
+  translation grouping. Git uses file statistics for the two outlines.
+  Twig includes symbol hints and hunk references as well.
+
+Each edit is followed by `since` with one context line. The script applies the
+returned patch to the preceding text and asserts exact equality with the new
+file. `git` rereads all changes after edits. `focused` knows the edited path
+and uses `git diff --no-prefix -U1` or `cat` for a new file. `cached` also
+gets the previous file at no token cost and runs `git diff --no-index -U1`.
+This last comparison favors an agent with a working snapshot mechanism.
+The Git strategies share the same initial and final reads except for the
+selected commit excerpt, where the two focused variants use `head -n 50`.
+
+`artifacts/mcp-tokens-o200k/sessions/` holds the local transcripts and
+`sessions.json`. The public JSON contains task names, token totals and call
+counts in `git, focused, cached, twig` order. The 28 single tasks and these
+two replays have separate totals.
+
 ### Size limits
 
 - `list_changes` and `get_commit` with diffs stay within `maxBytes` (60 000 by default); see
@@ -256,6 +442,7 @@ Errors are tool results with `isError: true` and this text:
 | `COMMIT_NOT_FOUND` | No commit matches the hash (including an ambiguous short hash). |
 | `REF_NOT_FOUND` | No branch, tag or revision has that name. |
 | `INVALID_ARGUMENT` | An argument is missing, has the wrong type, is out of range, or is a path outside the repository. |
+| `SNAPSHOT_EXPIRED` | The snapshot is unavailable for this connection or base. Start again with a fresh overview or snapshot. |
 | `OUTPUT_TOO_LARGE` | The answer would be too large; ask for something smaller. |
 | `GIT_OPERATION_FAILED` | Git failed, or a search or blame ran longer than 45 s. The exact command is in 🌱 Twig's console. |
 | `TWIG_UNAVAILABLE` | Returned by the bridge: 🌱 Twig is not running, or the server is off. |
@@ -445,6 +632,10 @@ AI client ──stdio──▶ twig-mcp.mjs (bridge) ──local socket──▶
   schemas) and the result shape. It has no imports, because the bridge uses it too.
 - `main/mcp/session.js`: one MCP conversation, independent of how bytes arrive. A future HTTP
   transport would reuse it unchanged.
+- `main/mcp/snapshots.js` bounds the session cache and validates selections.
+  `outline.js` numbers hunks and groups repeated edits. `incremental.js`
+  reconstructs both versions of each touched range from Git patches on a
+  common base and uses `diff` to compare those ranges in memory.
 - `main/mcp/socket-transport.js`: newline-delimited JSON-RPC over the local socket.
 - `main/mcp/twig-mcp.mjs`: the stdio bridge. 🌱 Twig copies it and `protocol.mjs` into
   `userData/mcp/` when the server is on, together with `endpoint.json` (socket path and
@@ -475,8 +666,8 @@ node scripts/checks/mcp-commit.mjs   # part of npm test: propose_commit and new_
 npm run build && node scripts/mcp-smoke.mjs   # part of npm run test:smoke: Settings, a real bridge on the app executable
 ```
 
-`node scripts/mcp-tokens.mjs [--count] [--only=changes|search]` measures what the same
-questions cost through `git` and through 🌱 Twig; the texts stay in `artifacts/mcp-tokens/`.
+`node scripts/mcp-tokens.mjs --o200k --twig-only` runs the [local comparison](#measuring-token-use)
+and saves the inputs and reports under `artifacts/mcp-tokens-o200k/`.
 
 To try it by hand, run 🌱 Twig from source (`npm run dev`), turn the server on, then use the
 MCP Inspector with the command and arguments from Settings:

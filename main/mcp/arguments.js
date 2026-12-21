@@ -2,14 +2,31 @@ import { McpError } from './errors.js';
 
 const TYPES = {
   string: value => typeof value === 'string',
+  array: Array.isArray,
   integer: value => Number.isInteger(value),
   boolean: value => typeof value === 'boolean',
   null: value => value === null
 };
 
+function validateValue(key, spec, value) {
+  const types = Array.isArray(spec.type) ? spec.type : [spec.type];
+  if (!types.some(type => TYPES[type](value))) throw new McpError('INVALID_ARGUMENT', `${key} must be ${types.join(' or ')}`);
+  if (spec.enum && !spec.enum.includes(value)) throw new McpError('INVALID_ARGUMENT', `${key} must be one of ${spec.enum.join(', ')}`);
+  if (typeof value === 'string' && (value.length > 4096 || value.includes('\0'))) throw new McpError('INVALID_ARGUMENT', `${key} is too long or contains NUL`);
+  if (typeof value === 'number' && ((spec.minimum !== undefined && value < spec.minimum) || (spec.maximum !== undefined && value > spec.maximum))) {
+    throw new McpError('INVALID_ARGUMENT', `${key} must be between ${spec.minimum} and ${spec.maximum}`);
+  }
+  if (Array.isArray(value)) {
+    if (value.length < spec.minItems || value.length > spec.maxItems) {
+      throw new McpError('INVALID_ARGUMENT', `${key} must contain ${spec.minItems} to ${spec.maxItems} items`);
+    }
+    for (const [i, item] of value.entries()) validateValue(`${key}[${i}]`, spec.items, item);
+  }
+}
+
 /**
  * Checks tool arguments against the subset of JSON Schema the catalog uses —
- * `type` (one or several), `enum`, `minimum`/`maximum`, `required` and no extra keys —
+ * types, enums, numeric limits, bounded arrays, required and no extra keys —
  * and fills in declared defaults. Strings are capped so no argument can make a
  * tool hold an unbounded value. A mismatch is INVALID_ARGUMENT, not a crash.
  * @param {{ properties: object, required: string[] }} schema
@@ -29,13 +46,7 @@ export function validateArguments(schema, input) {
   for (const [key, spec] of Object.entries(schema.properties)) {
     const value = args[key] === undefined ? spec.default : args[key];
     if (value === undefined) continue;
-    const types = Array.isArray(spec.type) ? spec.type : [spec.type];
-    if (!types.some(type => TYPES[type](value))) throw new McpError('INVALID_ARGUMENT', `${key} must be ${types.join(' or ')}`);
-    if (spec.enum && !spec.enum.includes(value)) throw new McpError('INVALID_ARGUMENT', `${key} must be one of ${spec.enum.join(', ')}`);
-    if (typeof value === 'string' && (value.length > 4096 || value.includes('\0'))) throw new McpError('INVALID_ARGUMENT', `${key} is too long or contains NUL`);
-    if (typeof value === 'number' && ((spec.minimum !== undefined && value < spec.minimum) || (spec.maximum !== undefined && value > spec.maximum))) {
-      throw new McpError('INVALID_ARGUMENT', `${key} must be between ${spec.minimum} and ${spec.maximum}`);
-    }
+    validateValue(key, spec, value);
     result[key] = value;
   }
   return result;

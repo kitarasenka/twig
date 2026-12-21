@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { CommandLog } from '../../main/command-log.js';
 import { runGit } from '../../main/git/exec.js';
-import { addWorktree, agentBranch, suggestWorktreePath } from '../../main/git/worktrees.js';
+import { addWorktree, agentBranch, suggestWorktreePath, unlockWorktree } from '../../main/git/worktrees.js';
 import { compareWorktrees, countsInOneRead, excludeAgentFolder, finishWorktree, isAgentFolder, loadGraphWorktrees, loadWorktreeBoard, loadWorktreeCompareDiff, loadWorktreeFileDiff,
-  loadWorktreeReview, planSquash, readDivergence, squashCommands, squashMessage, squashWorktree } from '../../main/git/worktree-board.js';
+  loadWorktreeReview, planApply, applyWorktree, planSquash, readDivergence, squashCommands, squashMessage, squashWorktree } from '../../main/git/worktree-board.js';
 import { createBoardRefresh } from '../../renderer/src/features/tools/board-refresh.js';
 import { UndoService } from '../../main/undo.js';
 import { createToolContext } from '../../main/mcp/context.js';
@@ -397,6 +397,116 @@ try {
     await git(['worktree', 'add', '-q', '-b', 'agent/empty', empty, 'main']);
     assert.equal((await finishWorktree({ cwd, log, folder: empty })).ok, true);
   }
+  // Apply on real Git, including its inverse through the real UndoService.
+  {
+    const base = path.join(root, 'apply-base');
+    const agent = path.join(root, 'apply-agent');
+    const g = (argv, at = base) => git(argv, at);
+    const put = (at, file, text) => writeFile(path.join(at, file), text);
+    await g(['init', '--initial-branch=main', base], root);
+    for (const [key, value] of [['user.name', 'Check'], ['user.email', 'check@localhost'], ['commit.gpgsign', 'false']]) await g(['config', key, value]);
+    await put(base, 'shared', 'base\n'); await put(base, 'local', 'local\n');
+    await g(['add', '.']); await g(['commit', '-m', 'start']);
+    const initial = await g(['rev-parse', 'HEAD']);
+    await g(['worktree', 'add', '-b', 'agent/apply', agent]);
+    const options = { cwd: base, log, folder: agent };
+    assert.match((await planApply(options)).problem, /no changes/);
+    await put(agent, 'committed', 'committed\n'); await g(['add', '.'], agent); await g(['commit', '-m', 'agent commit'], agent);
+    await put(agent, 'shared', 'agent staged\n'); await g(['add', 'shared'], agent);
+    await put(agent, 'shared', 'agent final\n'); await put(agent, 'new', 'untracked\n');
+    await put(base, 'local', 'local uncommitted\n'); await put(base, 'keep', 'keep untracked\n');
+    const sourceIndex = path.resolve(agent, await g(['rev-parse', '--git-path', 'index'], agent));
+    const beforeIndex = await readFile(sourceIndex);
+    const beforeStatus = await g(['status', '--porcelain=v2', '-z'], agent);
+    const beforeFiles = await Promise.all(['shared', 'new', 'committed'].map(file => readFile(path.join(agent, file))));
+    let plan = await planApply(options);
+    assert.equal(plan.problem, null); assert.equal(plan.files.length, 3); assert.match(plan.warnings.join(), /Git stops if apply/);
+    const request = () => ({ branchOid: plan.branchOid, baseOid: plan.baseOid, fingerprint: plan.fingerprint });
+    // Even an untracked destination with identical bytes must survive a refusal and Undo.
+    await put(base, 'new', 'untracked\n');
+    const collision = await applyWorktree({ ...options, ...request() });
+    assert.equal(collision.ok, false, 'Git refuses to replace a base untracked file, even with identical content');
+    assert.equal(await readFile(path.join(base, 'new'), 'utf8'), 'untracked\n');
+    await rm(path.join(base, 'new'));
+    const undo = new UndoService({ directory: path.join(root, 'apply-undo'), log }); await undo.load();
+    let result = await undo.perform(base, 'worktrees:apply', [], () => applyWorktree({ ...options, ...request() }));
+    assert.equal(result.ok, true, result.message);
+    assert.equal(await g(['rev-parse', 'HEAD']), initial);
+    assert.equal(await g(['diff', '--cached', '--name-only']), 'committed\nnew\nshared');
+    assert.equal(await g(['show', ':shared']), 'agent final');
+    assert.equal(await g(['diff', '--name-only']), 'local', 'unrelated uncommitted base work stays');
+    assert.deepEqual(await readFile(sourceIndex), beforeIndex, 'the agent index is byte for byte unchanged');
+    assert.equal(await g(['status', '--porcelain=v2', '-z'], agent), beforeStatus);
+    assert.deepEqual(await Promise.all(['shared', 'new', 'committed'].map(file => readFile(path.join(agent, file)))), beforeFiles);
+    assert.equal(await g(['for-each-ref', 'refs/twig/']), '', 'no discard or squash bookkeeping');
+    const card = (await loadWorktreeBoard({ cwd: base, log, fresh: true })).worktrees.find(entry => entry.path === agent);
+    assert.equal(card.integrated, null, 'staged work is not Done');
+    assert.equal((await undo.inspect(base)).undo, true);
+    assert.equal((await undo.move(base, 'undo', async () => { throw new Error('not destructive'); })).ok, true);
+    assert.equal(await g(['diff', '--cached']), '');
+    assert.equal(await readFile(path.join(base, 'keep'), 'utf8'), 'keep untracked\n');
+    assert.equal(await readFile(path.join(base, 'local'), 'utf8'), 'local uncommitted\n');
+    assert.equal((await undo.inspect(base)).redo, false); assert.match((await undo.inspect(base)).redoReason, /Apply was undone/);
+    plan = await planApply(options);
+    await put(agent, 'new', 'edited later\n');
+    assert.equal((await applyWorktree({ ...options, ...request() })).moved, true, 'an untracked edit makes the plan stale');
+    plan = await planApply(options);
+    await g(['commit', '--allow-empty', '-m', 'agent moved'], agent);
+    assert.equal((await applyWorktree({ ...options, ...request() })).moved, true, 'the source tip really moved');
+    plan = await planApply(options);
+    await g(['commit', '--allow-empty', '-m', 'base moved']);
+    assert.equal((await applyWorktree({ ...options, ...request() })).moved, true, 'the base tip really moved');
+    plan = await planApply(options);
+    assert.equal((await applyWorktree({ ...options, ...request(), branchOid: A })).moved, true);
+    assert.equal((await applyWorktree({ ...options, ...request(), baseOid: A })).moved, true);
+    result = await undo.perform(base, 'worktrees:apply', [], () => applyWorktree({ ...options, ...request() }));
+    assert.equal(result.ok, true, result.message);
+    await put(base, 'keep', 'changed after apply\n');
+    assert.equal((await undo.inspect(base)).undo, false, 'any later edit stops Undo');
+    await g(['reset', '--merge']);
+    await g(['add', 'local']); assert.match((await planApply(options)).problem, /staged changes/); await g(['reset']);
+    await g(['checkout', '--detach']); assert.match((await planApply(options)).problem, /nothing to apply to/); await g(['checkout', 'main']);
+    const same = path.join(root, 'apply-same'); await g(['worktree', 'add', '--force', same, 'main']);
+    assert.match((await planApply({ ...options, folder: same })).problem, /on main itself/);
+    await g(['worktree', 'remove', same]);
+    await put(base, 'shared', 'base now\n'); await g(['add', 'shared']); await g(['commit', '-m', 'base conflicts']);
+    plan = await planApply(options);
+    result = await applyWorktree({ ...options, ...request() });
+    assert.equal(result.ok, false); assert.deepEqual(result.conflicts, ['shared']); assert.match(result.message, /Nothing changed/);
+    assert.equal(await g(['diff', '--cached']), ''); assert.equal(await readFile(path.join(base, 'shared'), 'utf8'), 'base now\n');
+    assert.equal(await readFile(path.join(base, 'keep'), 'utf8'), 'changed after apply\n');
+    // A Git refusal due to a local tracked edit also rolls back without losing that edit.
+    await put(base, 'shared', 'base local edit\n'); plan = await planApply(options);
+    result = await applyWorktree({ ...options, ...request() }); assert.equal(result.ok, false); assert.match(result.message, /Nothing changed/);
+    assert.equal(await readFile(path.join(base, 'shared'), 'utf8'), 'base local edit\n');
+    await g(['restore', 'shared']);
+    const clash = await runGit({ cwd: base, log, argv: ['merge', 'agent/apply'] });
+    // The agent commit itself does not touch shared: make a real conflicting commit on its branch.
+    if (clash.code === 0) {
+      await g(['reset', '--merge', 'HEAD~1']);
+      await g(['add', 'shared'], agent); await g(['commit', '-m', 'conflicting shared'], agent);
+      const merge = await runGit({ cwd: base, log, argv: ['merge', 'agent/apply'] }); assert.notEqual(merge.code, 0);
+    }
+    assert.match((await planApply(options)).problem, /middle of an operation/);
+    await rm(path.join(base, '.git', 'MERGE_HEAD'));
+    assert.match((await planApply(options)).problem, /unresolved conflicts/);
+    await g(['reset', '--merge']);
+    await g(['commit', '--allow-empty', '-m', 'before unlock']);
+    // Record a real commit as the earlier chain. Unlock must end it even though captureState omits worktree locks.
+    await undo.perform(base, 'worktree:commit', [], async () => { await g(['commit', '--allow-empty', '-m', 'undoable']); return { ok: true }; });
+    assert.equal((await undo.inspect(base)).undo, true);
+    await g(['worktree', 'lock', '--reason', 'portable disk', agent]);
+    assert.equal((await undo.perform(base, 'worktrees:unlock', [], () => unlockWorktree(options))).ok, true);
+    assert.match((await undo.inspect(base)).undoReason, /Unlocking.*ends/);
+    assert.equal((await loadWorktreeBoard({ cwd: base, log })).worktrees.find(entry => entry.path === agent).locked, null);
+    await assert.rejects(unlockWorktree({ ...options, folder: base }), TypeError);
+    await assert.rejects(planApply({ ...options, folder: '/not-a-worktree' }), TypeError);
+    const dotgit = await readFile(path.join(agent, '.git'));
+    await writeFile(path.join(agent, '.git'), `gitdir: ${path.join(root, 'unrelated')}\n`);
+    await assert.rejects(planApply(options), /does not lead/);
+    await assert.rejects(unlockWorktree(options), /does not lead/);
+    await writeFile(path.join(agent, '.git'), dotgit);
+  }
 } finally { await rm(root, { recursive: true, force: true }); }
 
-console.log('Worktree board checks passed: words and commands, agent folder and its exclude rule, board counts and divergence, review since the fork point, squash with Undo, conflict and hook roll back, MCP worktree resolution and a forged .git file, two worktrees compared, connected agents, finish, a fresh worktree is not merged, squash and rebase merges done on a forge.');
+console.log('Worktree board checks passed: words and commands, agent folder and its exclude rule, board counts and divergence, review since the fork point, squash and apply with Undo, staged commits + uncommitted + untracked, byte-preserved source, plan refusals and moved, conflict and hook roll back, unlock chain barrier, MCP worktree resolution and a forged .git file, two worktrees compared, connected agents, finish, a fresh worktree is not merged, squash and rebase merges done on a forge.');

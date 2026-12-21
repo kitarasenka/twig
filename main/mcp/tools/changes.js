@@ -1,6 +1,8 @@
 import { loadUntrackedDiff, loadWorktree, loadWorktreeDiffs } from '../../git/worktree.js';
 import { loadWorktreeNumstat } from '../../git/numstat.js';
 import { readCursor } from '../arguments.js';
+import { fileFilter } from '../file-selection.js';
+import { readHunks, reviewScope, saveReview } from '../snapshots.js';
 import { fileLine, repositoryPreamble } from '../serialize.js';
 import { fileBlocks, fitPatches, leftOutLine, patchBudget, patchTotals, shellWord, sizeReason, unifiedFlag } from '../file-patches.js';
 
@@ -27,15 +29,15 @@ async function readEntries(ctx, repo) {
   return { branch: worktree.branch, entries };
 }
 
-function branchLine(branch, entries) {
+function branchLine(branch, entries, filtered) {
   const where = branch.detached ? `detached at ${branch.oid ? branch.oid.slice(0, 12) : 'HEAD'}` : `on ${branch.name}${branch.unborn ? ' (no commits yet)' : ''}`;
-  if (!entries.length) return `${where}: no changes`;
+  if (!entries.length) return `${where}: ${filtered ? 'no matching changes' : 'no changes'}`;
   const count = side => entries.filter(entry => entry.side === side).length;
   const conflicts = entries.filter(entry => entry.letter === 'U').length;
   const parts = [`${count('staged')} staged`, `${count('unstaged') - conflicts} unstaged`, `${count('untracked')} untracked`]
     .filter(part => !part.startsWith('0 '));
   if (conflicts) parts.push(`${conflicts} conflicted`);
-  return `${where}: ${parts.join(', ')}`;
+  return `${where}${filtered ? ' (filtered)' : ''}: ${parts.join(', ')}`;
 }
 
 /**
@@ -98,13 +100,21 @@ async function attachDiffs(ctx, repo, page, context, maxBytes, head) {
 }
 
 export async function listChanges(ctx, args) {
+  const filter = fileFilter(args);
   const repo = ctx.repository(args.repository);
-  const { branch, entries } = await readEntries(ctx, repo);
+  if (args.hunks !== undefined) return readHunks(ctx, args, repo);
+  const { branch, entries: all } = await readEntries(ctx, repo);
+  const entries = filter ? all.filter(filter) : all;
   const start = readCursor(args.cursor);
   const page = entries.slice(start, start + args.limit);
-  const head = repositoryPreamble(repo) + branchLine(branch, entries);
-  if (args.diffs) await attachDiffs(ctx, repo, page, args.contextLines, args.maxBytes, head);
+  const head = repositoryPreamble(repo) + branchLine(branch, entries, Boolean(filter));
+  const review = reviewScope(ctx, args, repo, { branch, complete: page.length === entries.length });
+  if (args.diffs || review) await attachDiffs(ctx, repo, page, args.contextLines, args.maxBytes, head);
   const lines = [head];
+  if (review) {
+    lines.push(saveReview(ctx, args, review, page, head));
+    if (args.outline || review.previous) return lines.join('\n') + '\n';
+  }
   let side = null;
   for (const entry of page) {
     if (entry.side !== side) { side = entry.side; lines.push(`${side}:`); }

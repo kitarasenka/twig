@@ -55,7 +55,7 @@ try {
   await page.getByRole('option', { name: /Main 6/ }).waitFor();
 
   // A row each, on the commit columns, and the graph makes room for their lanes.
-  const strip = page.getByRole('group', { name: 'Worktrees', exact: true });
+  const strip = page.getByRole('group', { name: 'Worktrees' });
   const row = name => strip.locator('.worktree-lane-row', { hasText: name });
   await row('auth').waitFor();
   assert.equal(await strip.locator('.worktree-lane-row').count(), 2);
@@ -160,10 +160,21 @@ try {
   assert.equal(await row('auth').locator('.worktree-node.connected').count(), 1);
   assert.equal(await plate.locator('svg.lucide-bot').count(), 1, 'the branch shows a robot, not only a colour');
   assert.match(await plate.getAttribute('title'), /Checked out in worktree auth · Agent connected/);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Appearance').selectOption('dark'); await page.keyboard.press('Escape');
   await page.screenshot({ path: 'artifacts/worktree-graph-agent.png', animations: 'disabled' });
+  await openMenu('auth'); await page.getByRole('menuitem', { name: 'Apply to main without committing…', exact: true }).click();
+  const connectedApply = page.getByRole('dialog', { name: 'Apply to main without committing', exact: true });
+  await connectedApply.locator('strong', { hasText: 'An agent is connected from this folder.' }).waitFor();
+  assert.equal(await connectedApply.getByRole('list').evaluate(node => node.scrollHeight <= node.clientHeight), true, 'the file list is not clipped by a percentage height');
+  await page.screenshot({ path: 'artifacts/worktree-apply-dark.png', animations: 'disabled' });
+  await connectedApply.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByLabel('Appearance').selectOption('light'); await page.keyboard.press('Escape');
   await page.screenshot({ path: 'artifacts/worktree-graph-light.png', animations: 'disabled' });
+  await openMenu('auth'); await page.getByRole('menuitem', { name: 'Apply to main without committing…', exact: true }).click();
+  await connectedApply.waitFor(); await page.screenshot({ path: 'artifacts/worktree-apply-light.png', animations: 'disabled' });
+  await connectedApply.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByLabel('Appearance').selectOption('dark'); await page.keyboard.press('Escape');
   bridge.stdin.end();
@@ -171,6 +182,108 @@ try {
   bridge = null;
   await row('auth').getByText('Agent connected', { exact: true }).waitFor({ state: 'detached' });
 
+  // The graph menu opens by mouse and Menu key, closes the other menus, and does no Git read.
+  const repoId = await page.evaluate(() => window.twig.getWorkspace().then(value => value.repositories.find(item => !item.sandbox).id));
+  async function openMenu(name, keyboard = false) {
+    if (keyboard) { await row(name).focus(); await page.keyboard.press('Shift+F10'); }
+    else await row(name).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Show in history', exact: true }).waitFor();
+  }
+  await openMenu('auth');
+  assert.equal(await page.getByRole('menu').count(), 1);
+  assert.equal(await page.getByRole('menuitem', { name: /^Open folder in/ }).count(), 0, 'no System default folder action');
+  await page.screenshot({ path: 'artifacts/worktree-menu-dark.png', animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await openMenu('fresh', true);
+  await page.getByRole('menuitem', { name: 'Show in history', exact: true }).click();
+  await page.getByRole('heading', { name: 'Another step', exact: true }).waitFor();
+
+  // Compare carries both worktrees to the board, already selected.
+  await openMenu('auth'); await page.getByRole('menuitem', { name: 'Compare with', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'fresh (agent/fresh)', exact: true }).click();
+  await page.getByRole('heading', { name: 'Worktrees' }).waitFor();
+  assert.equal(await page.locator('#board-compare').inputValue(), folder('fresh'));
+  await page.locator('.board-compare .board-summary').first().waitFor();
+  await page.getByRole('button', { name: 'Back to history', exact: true }).click();
+
+  // Squash is a dialog above the graph, and Undo leaves that commit staged.
+  const baseTip = await git(['rev-parse', 'HEAD']);
+  await openMenu('fresh'); await page.getByRole('menuitem', { name: 'Squash into main…', exact: true }).click();
+  const squashDialog = page.getByRole('dialog', { name: 'Squash agent/fresh into main', exact: true });
+  await squashDialog.waitFor(); assert.equal(await strip.isVisible(), true);
+  await squashDialog.getByRole('button', { name: 'Squash into main', exact: true }).click();
+  await page.getByText(/agent\/fresh squashed into main as/).waitFor();
+  assert.notEqual(await git(['rev-parse', 'HEAD']), baseTip);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await page.getByText('Undo completed.', { exact: true }).waitFor();
+  assert.equal(await git(['rev-parse', 'HEAD']), baseTip);
+  await git(['reset', '--merge']);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+
+  // Apply Cancel is read-only, confirmation stages commits plus untracked work, then Undo restores the base.
+  const applyDialog = page.getByRole('dialog', { name: 'Apply to main without committing', exact: true });
+  const before = await git(['status', '--porcelain']);
+  await openMenu('fresh'); await page.getByRole('menuitem', { name: 'Apply to main without committing…', exact: true }).click();
+  await applyDialog.waitFor(); await applyDialog.getByText(/some files may be incomplete/).waitFor();
+  await applyDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await git(['status', '--porcelain']), before);
+  await openMenu('fresh', true); await page.getByRole('menuitem', { name: 'Apply to main without committing…', exact: true }).click();
+  await applyDialog.waitFor();
+  await writeFile(path.join(folder('fresh'), 'wip.txt'), 'updated while the dialog was open\n');
+  await applyDialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await applyDialog.getByText('The worktree or its base changed. Review the new plan before applying.', { exact: true }).waitFor();
+  assert.equal(await git(['diff', '--cached']), '', 'a stale plan never changes the base');
+  await applyDialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await page.getByText('Worktree changes staged in main. Undo in the base takes them back.', { exact: true }).waitFor();
+  assert.equal(await git(['diff', '--cached', '--name-only']), 'more.txt\nwip.txt');
+  assert.equal(await git(['rev-parse', 'HEAD']), baseTip);
+  await page.getByRole('button', { name: 'Uncommitted changes', exact: false }).first().waitFor();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click(); await page.getByText('Undo completed.', { exact: true }).waitFor();
+  assert.equal(await git(['status', '--porcelain']), before);
+  assert.equal((await page.evaluate(id => window.twig.getUndoState(id), repoId)).redo, false);
+
+  // A locked worktree offers Unlock with the exact command and keeps Remove disabled until then.
+  await git(['worktree', 'lock', '--reason', 'portable drive', folder('fresh')]);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click(); await row('fresh').getByText('Locked', { exact: true }).waitFor();
+  await openMenu('fresh'); await page.getByRole('menuitem', { name: 'Unlock…', exact: true }).click();
+  const unlockDialog = page.getByRole('dialog', { name: 'Unlock fresh', exact: true });
+  await unlockDialog.waitFor(); assert.match(await unlockDialog.innerText(), /git worktree unlock --/);
+  await unlockDialog.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await page.getByText('Worktree unlocked.', { exact: true }).waitFor();
+  assert.doesNotMatch(await git(['worktree', 'list', '--porcelain']), /locked/);
+
+  // Removing the selected dirty worktree asks a second time with --force and returns selection to the top.
+  await addWorktree('menu-remove'); await commit('remove.txt', 'committed\n', 'To remove', folder('menu-remove'));
+  await writeFile(path.join(folder('menu-remove'), 'dirty.txt'), 'dirty\n');
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click(); await row('menu-remove').click();
+  await openMenu('menu-remove'); await page.getByRole('menuitem', { name: 'Remove…', exact: true }).click();
+  const removeDialog = page.getByRole('dialog', { name: 'Remove worktree menu-remove', exact: true });
+  await removeDialog.getByRole('button', { name: 'Remove worktree', exact: true }).click();
+  await removeDialog.getByRole('button', { name: 'Remove and discard its changes', exact: true }).waitFor();
+  assert.match(await removeDialog.innerText(), /--force/);
+  await removeDialog.getByRole('button', { name: 'Remove and discard its changes', exact: true }).click();
+  await row('menu-remove').waitFor({ state: 'detached' }); await page.locator('.commit-detail .commit-subject-heading').waitFor();
+  assert.equal(await strip.locator('.worktree-lane-row.selected').count(), 0);
+
+  // The light theme menu is also reviewed, with a saved editor preset shown.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Appearance').selectOption('light');
+  await page.locator('#editor').selectOption('vscode'); await page.keyboard.press('Escape');
+  await openMenu('auth'); await page.getByRole('menuitem', { name: 'Open folder in Visual Studio Code', exact: true }).waitFor(); await page.screenshot({ path: 'artifacts/worktree-menu-light.png', animations: 'disabled' }); await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Appearance').selectOption('dark'); await page.keyboard.press('Escape');
+
+  // Every new IPC channel rejects unknown folders and malformed arguments.
+  for (const name of ['planWorktreeApply', 'revealWorktree', 'openWorktreeFolder', 'unlockWorktree']) {
+    await assert.rejects(page.evaluate(({ name, id }) => window.twig[name](id, '/not/a/worktree'), { name, id: repoId }));
+    await assert.rejects(page.evaluate(({ name, id }) => window.twig[name](id, 42), { name, id: repoId }));
+  }
+  await assert.rejects(page.evaluate(id => window.twig.applyWorktree(id, '/not/a/worktree', {}), repoId), /Invalid apply request/);
+  await assert.rejects(page.evaluate(id => window.twig.applyWorktree(id, '/not/a/worktree', { branchOid: 'a'.repeat(40), baseOid: 'b'.repeat(40), fingerprint: 'c'.repeat(64) }), repoId), /no such worktree/);
+  await assert.rejects(app.evaluate(async ({ ipcMain }) => {
+    const handler = ipcMain._invokeHandlers.get('worktrees:unlock');
+    await handler({ sender: null, senderFrame: null }, 'id', '/folder');
+  }), /Invalid repository tool request/);
   // Past four, the most urgent stay and the rest are a count that opens the board.
   for (const name of ['one', 'two', 'three']) await addWorktree(name);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -201,6 +314,14 @@ try {
   assert.match(await here.locator('.worktree-lane-row', { hasText: 'app' }).innerText(), /Main/);
   assert.equal(await here.locator('.worktree-lane-row strong', { hasText: /^auth$/ }).count(), 0, 'no row for the tab itself');
 
+  for (const channel of ['worktrees:apply-plan', 'worktrees:apply', 'worktrees:reveal', 'worktrees:open-folder', 'worktrees:unlock']) {
+    for (const invalid of ['sender', 'frame', 'count']) await assert.rejects(app.evaluate(async ({ ipcMain, BrowserWindow }, { channel, invalid, id, folder }) => {
+      const { webContents } = BrowserWindow.getAllWindows()[0];
+      const event = { sender: invalid === 'sender' ? null : webContents, senderFrame: invalid === 'frame' ? null : webContents.mainFrame };
+      const args = invalid === 'count' ? [] : channel === 'worktrees:apply' ? [id, folder, {}] : [id, folder];
+      return ipcMain._invokeHandlers.get(channel)(event, ...args);
+    }, { channel, invalid, id: repoId, folder: folder('auth') }), /Invalid repository tool request/);
+  }
   // The channel refuses what it should.
   const id = await page.evaluate(() => window.twig.getWorkspace().then(workspace => workspace.repositories.find(item => !item.sandbox).id));
   await assert.rejects(page.evaluate(value => window.twig.getGraphWorktrees(value, 'yes'), id), /Invalid worktree request/);
@@ -209,7 +330,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.twig.getWorkspace().then(workspace => window.twig.getGraphWorktrees(workspace.repositories.find(item => item.sandbox).id, true)).then(board => board.worktrees)), []);
 
   assert.deepEqual(errors, []);
-  console.log('Worktree graph Electron passed: rows on the commit columns, dashed lanes, branch marks, details panel, diffs, board focus, refresh, real MCP agent, more than four, removal, linked tab, IPC refusals.');
+  console.log('Worktree graph Electron passed: menu mouse and keyboard, squash and Undo, Apply Cancel and confirm with staged diff then Undo, unlock, dirty selected removal, Compare focus, new IPC refusals, both menu themes; rows on the commit columns, dashed lanes, branch marks, details panel, diffs, board focus, refresh, real MCP agent, more than four, removal, linked tab, IPC refusals.');
 } finally {
   bridge?.kill();
   if (app) await app.close();

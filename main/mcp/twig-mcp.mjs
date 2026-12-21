@@ -19,10 +19,16 @@ import net from 'node:net';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { CWD_META, INSTRUCTIONS, SERVER_NAME, SERVER_TITLE, TOOLS, UNAVAILABLE_MESSAGE, errorResult, negotiateVersion } from './protocol.mjs';
+import { CWD_META, PROFILE_META, INSTRUCTIONS, SERVER_NAME, SERVER_TITLE, UNAVAILABLE_MESSAGE, errorResult, negotiateVersion, toolsForProfile } from './protocol.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPLAY_ID = '__twig_bridge_initialize__';
+const profile = process.env.TWIG_MCP_PROFILE || 'full';
+const catalog = toolsForProfile(profile);
+if (!catalog) {
+  process.stderr.write('TWIG_MCP_PROFILE must be full, read, review or changes.\n');
+  process.exit(1);
+}
 
 let socket = null;
 let connecting = null;
@@ -52,7 +58,7 @@ function answerLocally(message) {
       instructions: INSTRUCTIONS
     } });
   } else if (method === 'ping') write({ jsonrpc: '2.0', id, result: {} });
-  else if (method === 'tools/list') write({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+  else if (method === 'tools/list') write({ jsonrpc: '2.0', id, result: { tools: catalog } });
   else if (method === 'tools/call') unavailable(id, method);
   else write({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
 }
@@ -117,7 +123,7 @@ async function forward(line) {
     // The client started this process in the project it works on: 🌱 Twig
     // reads that repository when a tool call names none.
     const params = message.params && typeof message.params === 'object' ? message.params : {};
-    initialize = { ...params, _meta: { ...(params._meta && typeof params._meta === 'object' ? params._meta : {}), [CWD_META]: process.cwd() } };
+    initialize = { ...params, _meta: { ...(params._meta && typeof params._meta === 'object' ? params._meta : {}), [CWD_META]: process.cwd(), [PROFILE_META]: profile } };
     message.params = initialize;
     line = JSON.stringify(message);
   }

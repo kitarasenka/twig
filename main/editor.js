@@ -162,3 +162,10 @@ export function planOpen({ settings, file, platform = process.platform, pathStri
   return { kind: 'spawn', executable, args: [file], wait: false };
 }
 
+
+/** Folders must go to a chosen editor; System default would only open a file manager. */
+export function planOpenFolder(options) {
+  if (normalizeEditorSettings(options.settings).preset === 'system') return { kind: 'refused', reason: 'system',
+    message: ui`Choose an editor in Settings to open a worktree folder.` };
+  return planOpen({ ...options, file: options.folder });
+}

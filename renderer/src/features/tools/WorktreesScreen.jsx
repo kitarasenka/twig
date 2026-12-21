@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Bot, Copy, ExternalLink, FolderGit2, GitCompare, GitMerge, Plus, RefreshCw, Scissors, Trash2, X } from 'lucide-react';
 import Button from '../../ui/Button.jsx';
 import ScreenTitle from '../../ui/ScreenTitle.jsx';
-import Dialog from '../../ui/Dialog.jsx';
+import { useWorktreeActions } from './WorktreeActions.jsx';
 import OperationNote from '../../ui/OperationNote.jsx';
 import { relativeTime } from '../../ui/relative-time.js';
 import { ShowAll, useBudget } from '../../ui/useBudget.jsx';
@@ -10,12 +10,11 @@ import DiffLines from '../diff/DiffLines.jsx';
 import { showAllFiles } from '../diff/FileList.jsx';
 import ReviewFiles from './ReviewFiles.jsx';
 import { createBoardRefresh } from './board-refresh.js';
-import { boardBadges, changesLine, compareCell, compareChoices, connectedLine, finishCommands, folderLabel, launchCommand, progressLine, squashReason,
-  worktreeLine, worktreeRemoveCommand, worktreeRemoveReason, finishable } from './tools-view.js';
+import { boardBadges, changesLine, compareCell, compareChoices, connectedLine, folderLabel, launchCommand, progressLine, squashReason,
+  worktreeLine, worktreeRemoveReason, finishable } from './tools-view.js';
 import { failureText, t, tn, tr } from '../../i18n/i18n.js';
 import { tx } from '../../i18n/rich.js';
 
-const shown = command => command.map(arg => (/[\s"'`$\\]/.test(arg) ? JSON.stringify(arg) : arg)).join(' ');
 
 /**
  * Brings a file's diff into view when one opens: in a short window it starts
@@ -45,7 +44,7 @@ function useRevealDiff(path) {
  * and its branch go. An agent is started in a worktree by the person, from
  * the command the card copies; 🌱 Twig runs no agent itself.
  */
-export default function WorktreesScreen({ repository, platform, busy, refreshKey = 0, focus = null, onBack, onNew, onNewAgent, onOpen, onDialog, onWorkspace, onChanged, onConsole }) {
+export default function WorktreesScreen({ repository, platform, busy, refreshKey = 0, focus = null, compare = null, onBack, onNew, onNewAgent, onOpen, onDialog, onWorkspace, onChanged, onConsole }) {
   const [board, setBoard] = useState({ base: null, worktrees: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -54,9 +53,9 @@ export default function WorktreesScreen({ repository, platform, busy, refreshKey
   const [selected, setSelected] = useState(focus);
   const [review, setReview] = useState(null);
   const [diff, setDiff] = useState(null);
-  const [squash, setSquash] = useState(null);
+
   // Another worktree to hold this one against: two agents given the same task.
-  const [compareWith, setCompareWith] = useState(null);
+  const [compareWith, setCompareWith] = useState(compare);
   const generation = useRef(0);
   const reviewRequest = useRef(0);
   const diffRequest = useRef(0);
@@ -112,7 +111,7 @@ export default function WorktreesScreen({ repository, platform, busy, refreshKey
     if (!reviewable) { reviewRequest.current++; setReview(null); return; }
     void loadReview(card.path);
   }, [cardKey, reviewable, loadReview]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { diffRequest.current++; setDiff(null); setCompareWith(null); }, [selected]);
+  useEffect(() => { diffRequest.current++; setDiff(null); setCompareWith(selected === focus ? compare : null); }, [selected, focus, compare]);
   const partner = compareWith ? board.worktrees.find(entry => entry.path === compareWith) || null : null;
 
   async function openDiff(file) {
@@ -140,52 +139,8 @@ export default function WorktreesScreen({ repository, platform, busy, refreshKey
     catch (failure) { setNote({ text: failureText(failure, t('That did not finish.')), failed: true }); }
     finally { setWorking(false); void refresh(); }
   }
-  function remove(entry, force) {
-    void run(() => window.twig.removeWorktree(repository.id, entry.path, force), result => {
-      if (result.ok) { setNote(t`Worktree ${folderLabel(entry.path)} removed.`); onWorkspace(result.workspace); }
-      else if (result.dirty && !force) confirmRemove(entry, true);
-      else setNote({ text: tr(result.message), failed: true });
-    });
-  }
-  function confirmRemove(entry, force = false) {
-    onDialog({
-      type: 'confirm', title: t`Remove worktree ${folderLabel(entry.path)}`, command: worktreeRemoveCommand(entry.path, force),
-      consequence: force
-        ? `${t`${entry.path} has uncommitted or untracked files. Removing it anyway deletes them for good.`} ${entry.branch ? t`The branch ${entry.branch} and its commits stay.` : ''}`
-        : `${t`The folder ${entry.path} is deleted.`} ${entry.branch ? t`The branch ${entry.branch} and its commits stay in the repository.` : t('Its commits stay in the repository.')} ${t('Git refuses if it has uncommitted work.')}`,
-      confirmLabel: force ? t('Remove and discard its changes') : t('Remove worktree'),
-      onConfirm: () => remove(entry, force)
-    });
-  }
-  function confirmFinish(entry) {
-    onDialog({
-      type: 'confirm', title: t`Remove ${folderLabel(entry.path)} and ${entry.branch}`, command: finishCommands(entry.path, entry.branch),
-      consequence: entry.empty
-        ? t`${entry.branch} has no commit of its own, so the folder ${entry.path} and the branch go. Git refuses if the worktree has uncommitted files.`
-        : t`Its work is in ${board.base}, so the folder ${entry.path} and the branch ${entry.branch} go. Git refuses if the worktree has uncommitted files.`,
-      confirmLabel: t('Remove worktree and branch'),
-      onConfirm: () => void run(() => window.twig.finishWorktree(repository.id, entry.path), result => {
-        if (result.workspace) onWorkspace(result.workspace);
-        if (result.ok) { setNote(t`Worktree ${folderLabel(entry.path)} and branch ${result.branch} removed.`); onChanged?.(); }
-        else setNote({ text: tr(result.message), failed: true });
-      })
-    });
-  }
-  async function openSquash(entry) {
-    setNote('');
-    try { setSquash(await window.twig.planWorktreeSquash(repository.id, entry.path)); }
-    catch (failure) { setNote({ text: failureText(failure, t('Could not plan the squash.')), failed: true }); }
-  }
-  function doSquash(message) {
-    const plan = squash;
-    setSquash(null);
-    void run(() => window.twig.squashWorktree(repository.id, plan.folder, { message, branchOid: plan.branchOid, baseOid: plan.baseOid }), result => {
-      if (result.ok) {
-        setNote(t`${plan.branch} squashed into ${result.base} as ${result.oid.slice(0, 7)}. Undo takes the commit back.`);
-        onChanged?.({ history: true });
-      } else setNote({ text: tr(result.message), failed: true });
-    });
-  }
+  const { confirmRemove, confirmFinish, openSquash, confirmUnlock, dialogs } = useWorktreeActions({ repository, base: board.base,
+    onDialog, onWorkspace, onChanged, setNote, setWorking, refresh });
   async function prune() {
     void run(() => window.twig.pruneWorktrees(repository.id), result => setNote(result.ok ? t('Worktrees with missing folders forgotten.') : { text: tr(result.message), failed: true }));
   }
@@ -235,6 +190,7 @@ export default function WorktreesScreen({ repository, platform, busy, refreshKey
             {!card.main && <Button icon={GitMerge} className="primary" reason={squashReason(card, base, Boolean(reason))} onClick={() => void openSquash(card)}>{base ? t`Squash into ${base}…` : t('Squash into base…')}</Button>}
             <Button icon={ExternalLink} reason={card.current ? t('This worktree is open in this tab') : card.prunable ? t('Its folder is gone') : card.bare ? t('A bare repository has no files to show') : undefined}
               onClick={() => void onOpen(card.path)}>{t('Open as tab')}</Button>
+            {!card.main && card.locked && <Button reason={reason || (card.forged ? t('The .git file of this folder does not lead to its repository.') : undefined)} onClick={() => confirmUnlock(card)}>{t('Unlock…')}</Button>}
             {finishable(card)
               ? <Button icon={Trash2} className="danger quiet" reason={worktreeRemoveReason(card, Boolean(reason))} onClick={() => confirmFinish(card)}>{t('Remove worktree and branch…')}</Button>
               : <Button icon={Trash2} className="danger quiet" reason={worktreeRemoveReason(card, Boolean(reason))} onClick={() => confirmRemove(card)}>{t('Remove…')}</Button>}
@@ -258,7 +214,7 @@ export default function WorktreesScreen({ repository, platform, busy, refreshKey
         {reviewable && !partner && <Review review={review?.folder === card.path ? review : null} diff={diff} base={base} onFile={onFile} />}
       </div>}
     </div>
-    {squash && <SquashDialog plan={squash} onSquash={doSquash} onClose={() => setSquash(null)} />}
+    {dialogs}
   </section>;
 }
 
@@ -359,38 +315,4 @@ function Compare({ repositoryId, left, right, base }) {
       </div>}
     </div>
   </div>;
-}
-
-/**
- * The squash, before it runs: the commits that become one, the message
- * (written from them, the person's to edit), what is left out, and the exact
- * commands, run in the base worktree.
- */
-function SquashDialog({ plan, onSquash, onClose }) {
-  const [message, setMessage] = useState(plan.message);
-  const reason = tr(plan.problem) || (message.trim() ? undefined : t('Write a commit message'));
-  return <Dialog title={t`Squash ${plan.branch} into ${plan.base}`} wide onClose={onClose}>
-    <form className="squash-dialog" onSubmit={event => { event.preventDefault(); if (!reason) onSquash(message); }}>
-      <p className="muted">{tn(plan.commits.length,
-        '{n} commit of {branch} become one commit on {base}. The worktree and its branch stay until you remove them.',
-        '{n} commits of {branch} become one commit on {base}. The worktree and its branch stay until you remove them.',
-        { branch: plan.branch, base: plan.base })}</p>
-      {plan.problem && <p role="alert" className="warn">{tr(plan.problem)}</p>}
-      {plan.warnings.map(warning => <p key={warning} className="warn">{tr(warning)}</p>)}
-      {plan.commits.length > 0 && <ul className="board-commits" aria-label={t('Commits to squash')}>
-        {plan.commits.map(commit => <li key={commit.oid}><code>{commit.oid.slice(0, 7)}</code><span>{commit.subject}</span></li>)}
-      </ul>}
-      <label htmlFor="squash-message">{t('Message')} <span className="muted">{t('— written from the commits, yours to edit')}</span></label>
-      <textarea id="squash-message" rows={7} value={message} spellCheck={false} data-autofocus onChange={event => setMessage(event.target.value)} />
-      {plan.commands.length > 0 && <>
-        <p className="muted">{t`These commands will run in ${plan.basePath}, the message on standard input:`}</p>
-        {plan.commands.map((argv, index) => <code key={index} className="confirm-command">$ git {shown(argv)}</code>)}
-        <p className="muted">{t`Your pre-commit and commit-msg automations run before the commit. If one of them, a conflict or a Git hook stops it, ${plan.base} is put back as it was (git reset --merge). Undo in ${plan.base} takes the commit back and leaves its changes staged.`}</p>
-      </>}
-      <div className="dialog-actions">
-        <Button type="button" onClick={onClose}>{t('Cancel')}</Button>
-        <Button type="submit" className="primary" reason={reason}>{t`Squash into ${plan.base}`}</Button>
-      </div>
-    </form>
-  </Dialog>;
 }

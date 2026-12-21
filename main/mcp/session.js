@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { CWD_META, INSTRUCTIONS, SERVER_NAME, SERVER_TITLE, TOOLS, errorResult, negotiateVersion, toolResult } from './protocol.mjs';
+import { CWD_META, PROFILE_META, INSTRUCTIONS, SERVER_NAME, SERVER_TITLE, TOOLS, errorResult, negotiateVersion, toolResult, toolsForProfile } from './protocol.mjs';
+import { createSnapshots } from './snapshots.js';
 import { validateArguments } from './arguments.js';
 import { McpError } from './errors.js';
 import { escapeInvisible } from './serialize.js';
@@ -80,11 +81,11 @@ export function createMcpSession({ version, tools, onCall = () => {}, onInitiali
   let closed = false;
   let turn = Promise.resolve();
   let queued = 0;
-  const client = { cwd: null };
-  const catalog = new Map(TOOLS.map(definition => [definition.name, definition]));
+  let client = { cwd: null, snapshots: createSnapshots() };
+  let catalog = TOOLS;
 
   async function callTool(params) {
-    const definition = typeof params?.name === 'string' ? catalog.get(params.name) : null;
+    const definition = catalog.find(tool => tool.name === params?.name);
     const run = definition ? tools[definition.name] : null;
     if (!run) return { error: [INVALID_PARAMS, `Unknown tool: ${String(params?.name)}`] };
     onCall(definition.name);
@@ -137,9 +138,12 @@ export function createMcpSession({ version, tools, onCall = () => {}, onInitiali
     if (!validId(message.id)) return rpcError(null, INVALID_REQUEST, 'Invalid request id');
     const { id, method, params } = message;
     switch (method) {
-      case 'initialize':
+      case 'initialize': {
+        const selected = toolsForProfile(params?._meta?.[PROFILE_META]);
+        if (!selected) return rpcError(id, INVALID_PARAMS, 'Unknown Twig tool profile');
+        catalog = selected;
         protocolVersion = negotiateVersion(params?.protocolVersion);
-        client.cwd = clientCwd(params);
+        client = { cwd: clientCwd(params), snapshots: createSnapshots() };
         initialized = true;
         onInitialize();
         return rpcResult(id, {
@@ -148,10 +152,11 @@ export function createMcpSession({ version, tools, onCall = () => {}, onInitiali
           serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version },
           instructions: INSTRUCTIONS
         });
+      }
       case 'ping':
         return rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: TOOLS });
+        return rpcResult(id, { tools: catalog });
       case 'tools/call': {
         if (!WAITS_FOR_PERSON.has(params?.name) && queued >= MAX_QUEUED_CALLS) {
           return rpcError(id, SERVER_BUSY, `${MAX_QUEUED_CALLS} calls are already waiting on this connection. Wait for their answers.`);
@@ -188,7 +193,7 @@ export function createMcpSession({ version, tools, onCall = () => {}, onInitiali
       return this.handle(message);
     },
     /** The connection is gone: calls still waiting for their turn do not start. */
-    close() { closed = true; },
+    close() { closed = true; client.snapshots.clear(); },
     get protocolVersion() { return protocolVersion; },
     get initialized() { return initialized; },
     /** The folder the client's bridge was started in, once it said hello. */

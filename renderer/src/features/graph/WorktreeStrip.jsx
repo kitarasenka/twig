@@ -1,3 +1,4 @@
+import { isMenuKey } from '../../app/shortcuts.js';
 import { relativeTime } from '../../ui/relative-time.js';
 import { changesLine, folderLabel, graphBadges, progressLine, worktreeLine } from '../tools/tools-view.js';
 import { LANE_ORIGIN, ROW_HEIGHT } from './layout.js';
@@ -24,12 +25,15 @@ function StripLanes({ lanes, index, headLane, node = null }) {
  * others: its branch, a node in its lane with a dashed line down to the commit
  * it stands on, what it has not committed, when it last changed.
  */
-export default function WorktreeStrip({ rows, hidden, lanes, headLane, base, selected, visibility, onSelect, onBoard, stripRef }) {
+export default function WorktreeStrip({ rows, hidden, lanes, headLane, base, selected, visibility, onSelect, onBoard, onMenu, stripRef }) {
   return <div className="worktree-strip" ref={stripRef} role="group" aria-label={t('Worktrees')}>
     {rows.map((row, index) => {
       const words = [changesLine(row.changes), progressLine(row, base)].filter(Boolean).join(' · ');
       const folder = folderLabel(row.path);
       return <button type="button" key={row.path} className={`worktree-lane-row ${selected === row.path ? 'selected' : ''}`} style={{ height: ROW_HEIGHT }}
+        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onMenu(row, event.clientX, event.clientY); }}
+        onKeyDown={event => { if (!isMenuKey(event)) return; event.preventDefault(); event.stopPropagation();
+          const box = event.currentTarget.getBoundingClientRect(); onMenu(row, box.left + 24, box.bottom); }}
         aria-pressed={selected === row.path} title={`${row.path}\n${words ? `${words}\n` : ''}${t('Show what this worktree changed')}`} onClick={() => onSelect(row.path)}>
         <span className="ref-cell">{visibility.branch && <span className="ref-line"><span className="ref-badge worktree-ref"><WorktreeRefIcon card={row} /><span>{worktreeLine(row)}</span></span></span>}</span>
         <StripLanes lanes={lanes} index={index} headLane={headLane}

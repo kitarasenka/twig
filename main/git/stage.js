@@ -91,13 +91,13 @@ async function copyIndex(from, to) {
  * @param {(env: Record<string, string>) => Promise<T>} read
  * @returns {Promise<T>}
  */
-export async function withEverythingStaged({ cwd, log }, read) {
+export async function withEverythingStaged({ cwd, log, git = [] }, read) {
   const index = path.join(os.tmpdir(), `twig-candidate-${randomUUID()}.index`);
   const env = { GIT_INDEX_FILE: index };
   try {
-    const real = await runGit({ cwd, log, argv: ['rev-parse', '--git-path', 'index'], operation: 'Read where the index is' });
+    const real = await runGit({ cwd, log, argv: [...git, 'rev-parse', '--git-path', 'index'], operation: 'Read where the index is' });
     if (real.code === 0) await copyIndex(path.resolve(cwd, real.stdout.trim()), index);
-    const added = await runGit({ cwd, log, env, argv: buildStageEverythingArgv(), operation: 'Read what a commit of everything takes' });
+    const added = await runGit({ cwd, log, env, argv: [...git, ...buildStageEverythingArgv()], operation: 'Read what a commit of everything takes' });
     if (added.code !== 0) throw new Error(ui`Git could not read the working tree.`);
     return await read(env);
   } finally {

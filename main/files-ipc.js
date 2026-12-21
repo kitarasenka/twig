@@ -12,7 +12,7 @@ import { ui } from '../renderer/src/i18n/i18n.js';
 const OPEN_TIMEOUT_MS = 15_000;
 const STDERR_CAP = 8192;
 
-function exists(file) {
+export function editorExists(file) {
   try { accessSync(file, constants.X_OK); return true; } catch { return false; }
 }
 
@@ -23,7 +23,7 @@ function exists(file) {
  * application exists. A real editor binary is left running on its own: 🌱 Twig
  * records that it started and does not wait for it to close.
  */
-function launch({ executable, args, wait, cwd, log, pathString }) {
+export function launchEditor({ executable, args, wait, cwd, log, pathString }) {
   const id = randomUUID();
   const startedAt = new Date().toISOString();
   const started = performance.now();
@@ -123,13 +123,13 @@ export function registerFilesIpc(getWindow, entryUrl, { repositories, journal, e
     if (!info.isFile()) return { ok: false, reason: 'not-file', message: ui`${file} is not a regular file.` };
     const pathString = await loginPath; // resolved behind the launch, see main/index.js
     const plan = planOpen({ settings: editor.get(), file: absolute, platform: process.platform,
-      pathString, exists, executableBit: (info.mode & 0o111) !== 0 });
+      pathString, exists: editorExists, executableBit: (info.mode & 0o111) !== 0 });
     if (plan.kind === 'refused') return { ok: false, reason: plan.reason, message: plan.message };
     if (plan.kind === 'shell') {
       const failure = await shell.openPath(absolute);
       return failure ? { ok: false, reason: 'failed', message: failure } : { ok: true, editor: editorLabel(editor.get()) };
     }
-    const result = await launch({ ...plan, cwd: root, log: journal, pathString });
+    const result = await launchEditor({ ...plan, cwd: root, log: journal, pathString });
     return { ...result, editor: editorLabel(editor.get()) };
   });
 

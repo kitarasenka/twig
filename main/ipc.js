@@ -94,7 +94,7 @@ export function registerIpc(getWindow, entryUrl, { journal, repositories, trust,
   registerConsoleIpc(getWindow, entryUrl, { repositories, journal });
   registerFilesIpc(getWindow, entryUrl, { repositories, journal, editor, loginPath: automationPath });
   // Proposals live with the MCP service registered below; the board asks for them when it reads.
-  registerRepoToolsIpc(getWindow, entryUrl, { repositories, journal, undo, patchFiles, folders: createTokenRegistry(), automations, automationRuns, automationPath, confirmRepository,
+  registerRepoToolsIpc(getWindow, entryUrl, { repositories, journal, undo, patchFiles, folders: createTokenRegistry(), automations, automationRuns, automationPath, editor, confirmRepository,
     pendingProposals: () => mcp.pendingPaths(), connectedAgents: () => mcp.agents() });
   const fetcher = registerFetchIpc(getWindow, entryUrl, { repositories, journal, undo, store: fetchSettings });
   const mcp = registerMcpIpc(getWindow, entryUrl, { repositories, journal, store: mcpSettings, undo, automations, automationRuns, automationPath, bumper });

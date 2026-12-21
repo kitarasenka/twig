@@ -118,7 +118,7 @@ const CommitRow = memo(function CommitRow({ commit, layout, top, height, total, 
   </div>;
 });
 
-export default function CommitGraph({ commits, lanes, laneCount, refMap, indexMap, selected, selection, head, onSelect, onMenu, onCheckout, onPickRef, loadMore, hasMore, loading, summary = null, stashes = [], marks = {}, bisectMarks = NO_BISECT_MARKS, onUncommitted, onStashes, reveal = null, active, commitColors = 'lanes', drag, headBranch, headLine = false, worktrees = NO_WORKTREES, worktreeBase = null, worktreeBranches = NO_WORKTREE_BRANCHES, onWorktree, onWorktreeBoard }) {
+export default function CommitGraph({ commits, lanes, laneCount, refMap, indexMap, selected, selection, head, onSelect, onMenu, onCheckout, onPickRef, loadMore, hasMore, loading, summary = null, stashes = [], marks = {}, bisectMarks = NO_BISECT_MARKS, onUncommitted, onStashes, reveal = null, active, commitColors = 'lanes', drag, headBranch, headLine = false, worktrees = NO_WORKTREES, worktreeBase = null, worktreeBranches = NO_WORKTREE_BRANCHES, onWorktree, onWorktreeBoard, onWorktreeMenu }) {
   const selectionSet = selection || EMPTY_SELECTION;
   const scroller = useRef(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
@@ -406,7 +406,7 @@ export default function CommitGraph({ commits, lanes, laneCount, refMap, indexMa
         <span className={`worktree-chip chip-${chip.key}`} key={chip.key}>{chip.text}</span>)}</span>
     </button>}
     {strip.rows.length > 0 && <WorktreeStrip rows={strip.rows} hidden={strip.hidden} lanes={lanesOfWorktrees} headLane={headLanes === 1} base={worktreeBase} selected={pinnedWorktree}
-      visibility={visibility} onSelect={onWorktree} onBoard={onWorktreeBoard} stripRef={stripRef} />}
+      visibility={visibility} onMenu={onWorktreeMenu} onSelect={onWorktree} onBoard={onWorktreeBoard} stripRef={stripRef} />}
     <div className="real-history-scroll" ref={scroller} role="listbox" aria-label={t('Commit history')} aria-multiselectable="true" tabIndex={0}
       onDragOverCapture={event => { if (dragging) dragY.current = event.clientY; }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) dragY.current = null; }}

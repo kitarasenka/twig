@@ -60,6 +60,7 @@ const ReflogScreen = lazyScreen(() => import('../reflog/ReflogScreen.jsx'));
 const WorktreeScreen = lazyScreen(() => import('../worktree/WorktreeScreen.jsx'));
 const LeaveDetachedDialog = lazyScreen(() => import('../ops/LeaveDetachedDialog.jsx'));
 const WorktreesScreen = lazyScreen(() => import('../tools/WorktreesScreen.jsx'));
+const WorktreeActions = lazyScreen(() => import('../tools/WorktreeActions.jsx'));
 const WorktreeDetail = lazyScreen(() => import('../tools/WorktreeDetail.jsx'));
 const SubmodulesScreen = lazyScreen(() => import('../tools/SubmodulesScreen.jsx'));
 const MaintenanceScreen = lazyScreen(() => import('../tools/MaintenanceScreen.jsx'));
@@ -260,6 +261,8 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
   const [blameSel, setBlameSel] = useState(null);
   const [fileMenu, setFileMenu] = useState(null);
   const [refMenu, setRefMenu] = useState(null);
+  const [worktreeMenu, setWorktreeMenu] = useState(null);
+  const [worktreeTools, setWorktreeTools] = useState(false);
   const [operation, setOperation] = useState(IDLE);
   const [bisect, setBisect] = useState(NO_BISECT);
   const [operationReady, setOperationReady] = useState(false);
@@ -291,13 +294,13 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
   const [dropRunning, setDropRunning] = useState(false);
   const drag = useGitDrag({ active: active && !working && !toolbarBusyReason && !dropDialog, revision: data.refs,
     onStart: () => {
-      setMenu(null); setFileMenu(null); setRefMenu(null); setSelection([]);
+      setWorktreeMenu(null); setMenu(null); setFileMenu(null); setRefMenu(null); setSelection([]);
       if (!conflict) {
         setDiff(null); setFileHistory(null); diffRequest.current++;
         setSelected(value => holdsView(value) ? data.commits[0]?.oid || null : value);
       }
     },
-    onDrop: (source, target, x, y) => { setMenu(null); setDropMenu({ source, target, x, y }); } });
+    onDrop: (source, target, x, y) => { setWorktreeMenu(null); setMenu(null); setDropMenu({ source, target, x, y }); } });
   useEffect(() => { if (!drag.state) setDropMenu(null); }, [drag.state]);
   const diffRequest = useRef(0);
   const jumpRequest = useRef(0);
@@ -717,6 +720,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
   const dirty = (repository.status?.entries || []).some(entry => entry.kind === 'ordinary' || entry.kind === 'renamed');
 
   function openMenu(oid, x, y) {
+    setWorktreeMenu(null); setRefMenu(null); setFileMenu(null);
     const commit = dataRef.current.commits.find(item => item.oid === oid) || search?.commits.find(item => item.oid === oid);
     if (!commit) return;
     // Right-clicking a commit that is part of a multi-selection keeps that
@@ -1460,6 +1464,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
     if (worktreeFolder && !worktreeCard) setSelected(dataRef.current.commits[0]?.oid || null);
   }, [worktreeFolder, worktreeCard]);
   const [boardFocus, setBoardFocus] = useState(null);
+  const [boardCompare, setBoardCompare] = useState(null);
   const uncommitted = selected === UNCOMMITTED;
   const hunterCommit = !screen && !range ? data.commits[indexMap.get(selected)] : null;
   const hunterReason = toolbarBusyReason || (working ? t('Git is working') : undefined)
@@ -1541,7 +1546,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
   const [detailInNarrow, setDetailInNarrow] = useState(false);
   useEffect(() => { if (!narrow) setDetailInNarrow(false); }, [narrow]);
   const closeDetail = () => { setDetail(false); setDetailInNarrow(false); };
-  const openBoard = folder => { setBoardFocus(folder); choose('worktrees'); };
+  const openBoard = (folder, compare = null) => { setBoardFocus(folder); setBoardCompare(compare); choose('worktrees'); };
   const showDetail = detail && !conflict && !screen && (!narrow || detailInNarrow);
   // A view in the centre stands in for the graph and has its own heading, which leads
   // back to it: the graph's heading goes with the graph, and the way to the details
@@ -1568,9 +1573,12 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
   // the life of the tab and calls the current implementation. Fresh functions on
   // every render re-rendered every visible row of every tab on each refresh.
   const latest = useRef(null);
-  latest.current = { openMenu, checkoutOnDoubleClick, choose, selectInGraph, openBoard,
+  latest.current = {
+    worktreeMenu: (card, x, y) => { setMenu(null); setFileMenu(null); setRefMenu(null); setWorktreeTools(true); setWorktreeMenu({ card, x, y }); },
+    removedWorktree: folder => { if (selectedFolder(selected) === folder) choose(dataRef.current.commits[0]?.oid || null); },
+    openMenu, checkoutOnDoubleClick, choose, selectInGraph, openBoard,
     selectRef: ref => { setTreeKept(treeShown); pickRef(ref); void jump(ref.target); },
-    refMenu: (ref, x, y) => { setMenu(null); setFileMenu(null); setRefMenu({ ref, x, y }); },
+    refMenu: (ref, x, y) => { setWorktreeMenu(null); setMenu(null); setFileMenu(null); setRefMenu({ ref, x, y }); },
     renameRef: ref => { if (operation.kind === 'none' && !working) refHandlers(ref).renameBranch(ref.name); } };
   // A hidden tab keeps its notes until it is shown again.
   const noteRegion = useContext(NoteRegion);
@@ -1583,6 +1591,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
     // The panel is all a worktree row opens, so unlike a commit it shows even in a narrow window.
     worktree: folder => { latest.current.choose(worktreeSelection(folder)); setDetailInNarrow(true); },
     board: folder => latest.current.openBoard(folder),
+    worktreeMenu: (card, x, y) => latest.current.worktreeMenu(card, x, y),
     stashes: () => latest.current.choose('stashes')
   }), []);
   const refLeafHandlers = useMemo(() => ({
@@ -1626,12 +1635,12 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
         <div className="sidebar-sections" ref={sectionsRef}>{[[t('LOCAL'), 'local'], [t('REMOTE'), 'remote'], [t('TAGS'), 'tag']].map(([label, type]) => {
           const open = tree.isOpen(sectionKey(type));
           return <details key={type} open={open}><summary onClick={event => { event.preventDefault(); tree.toggle(sectionKey(type), !open); }}
-            {...contextMenuProps((x, y) => { setMenu(null); setFileMenu(null); setRefMenu({ section: type, label, x, y }); })}>{label}<span>{refSections[type].count}</span></summary>
+            {...contextMenuProps((x, y) => { setWorktreeMenu(null); setMenu(null); setFileMenu(null); setRefMenu({ section: type, label, x, y }); })}>{label}<span>{refSections[type].count}</span></summary>
             {open && <BranchTree node={refSections[type].root} type={type} tree={tree} handlers={refLeafHandlers} drag={drag} headBranch={headBranch} worktrees={worktreeBranches} />}
             {open && !refSections[type].matches && <p className="section-empty">{type === 'local' ? t('No matching local refs') : type === 'remote' ? t('No matching remote refs') : t('No matching tags refs')}</p>}
           </details>;
         })}</div><div className="sidebar-footer"><span {...(headRef ? { tabIndex: 0, title: t`${headRef.name} · Right-click for actions`,
-          ...contextMenuProps((x, y) => { setMenu(null); setFileMenu(null); setRefMenu({ ref: headRef, x, y }); }) } : {})}><strong>{repository.status?.branch?.name || t('Detached HEAD')}</strong>
+          ...contextMenuProps((x, y) => { setWorktreeMenu(null); setMenu(null); setFileMenu(null); setRefMenu({ ref: headRef, x, y }); }) } : {})}><strong>{repository.status?.branch?.name || t('Detached HEAD')}</strong>
           {headRef && <small className="sidebar-upstream">{headRef.upstream
             ? <>→ {headRef.upstream}{headRef.ahead || headRef.behind ? ` · ${[headRef.ahead && t`${headRef.ahead} to push`, headRef.behind && t`${headRef.behind} to pull`].filter(Boolean).join(', ')}` : ` · ${t('in sync')}`}</>
             : t('Not published')}</small>}</span><Button icon={PanelLeftClose} aria-label={t('Collapse repository sidebar')} onClick={() => setCollapsed(true)} /></div>
@@ -1686,7 +1695,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
           : <CommitGraph commits={data.commits} lanes={data.lanes} laneCount={data.width} refMap={refMap} indexMap={indexMap} selected={selected} selection={selectionSet} head={repository.status?.branch?.oid}
             onSelect={rowHandlers.select} onMenu={rowHandlers.menu} onCheckout={rowHandlers.checkout} onPickRef={pickRef} loadMore={loadMore} hasMore={data.nextSkip !== null} loading={loading} summary={summary} stashes={stashes} marks={marks} bisectMarks={bisectMarks}
             onUncommitted={rowHandlers.uncommitted} onStashes={rowHandlers.stashes} reveal={reveal} active={active} commitColors={commitColors} drag={drag} headBranch={headBranch} headLine
-            worktrees={worktreeBoard.worktrees} worktreeBase={worktreeBoard.base} worktreeBranches={worktreeBranches} onWorktree={rowHandlers.worktree} onWorktreeBoard={rowHandlers.board} />}
+            worktrees={worktreeBoard.worktrees} worktreeBase={worktreeBoard.base} worktreeBranches={worktreeBranches} onWorktreeMenu={rowHandlers.worktreeMenu} onWorktree={rowHandlers.worktree} onWorktreeBoard={rowHandlers.board} />}
       </div>
       {conflict && <ConflictEditor key={conflict} repositoryId={repository.id} file={conflict} onConsole={onConsole} onBack={() => setConflict(null)} onDraft={readUnsaved}
         operation={bannerState} headBranch={operation.kind === 'rebase' ? operation.branch : headBranch} refs={data.refs}
@@ -1708,7 +1717,7 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
         onConsole={onConsole} onBack={backToHistory} onPerform={perform} onDialog={setDialog} onJump={oid => void jump(oid)} />}
       {!conflict && screen === 'worktree' && <WorktreeScreen repository={repository} operation={operation} onConsole={onConsole} onChanged={({ history = false } = {}) => { if (history) void reload(); void refreshOperation(); onRepositoryChanged?.(); }}
         runAutomation={runAutomation} refreshKey={refreshRequest} onResolveConflict={setConflict} onBack={backToHistory} />}
-      {!conflict && screen === 'worktrees' && <WorktreesScreen repository={repository} platform={platform} busy={working} refreshKey={`${toolsRefresh}:${branchTips}`} focus={boardFocus}
+      {!conflict && screen === 'worktrees' && <WorktreesScreen repository={repository} platform={platform} busy={working} refreshKey={`${toolsRefresh}:${branchTips}`} focus={boardFocus} compare={boardCompare}
         onBack={backToHistory} onNew={branch => openWorktreeDialog(branch)} onNewAgent={() => openWorktreeDialog(null, true)}
         onOpen={folder => openTab(() => window.twig.openWorktree(repository.id, folder))}
         onDialog={setDialog} onWorkspace={next => onWorkspace?.(next)} onConsole={onConsole}
@@ -1739,15 +1748,22 @@ function HistoryWorkspace({ repository, active, platform, editor, filterRef, onC
         : <p className="empty-inline">{t('Select a commit to view this file’s changes.')}</p>}
     </aside>}
     {showDetail && !fileHistory && !blame && uncommitted && <WorktreePanel summary={summary} branch={headBranch} unborn={unborn} open={diff}
-      onFileMenu={(file, section, x, y) => { setMenu(null); setRefMenu(null); setFileMenu({ path: file.path, section, status: file.status, x, y }); }}
+      onFileMenu={(file, section, x, y) => { setWorktreeMenu(null); setMenu(null); setRefMenu(null); setFileMenu({ path: file.path, section, status: file.status, x, y }); }}
       actions={stagingActions} error={stagingError} onConsole={onConsole} onDismissError={() => setStagingError('')}
       onFile={(file, section) => (file.status === 'U' ? setConflict(file.path) : void openWorktreeFile(file, section))} onStaging={() => choose('worktree')} onClose={closeDetail} />}
     {showDetail && !fileHistory && !blame && worktreeCard && <WorktreeDetail repositoryId={repository.id} card={worktreeCard} base={worktreeBoard.base}
       openPath={diff?.worktree === worktreeCard.path ? diff.file : null} onFile={file => void openWorktreeChange(worktreeCard.path, file)}
       onOpen={folder => openTab(() => window.twig.openWorktree(repository.id, folder))} onBoard={openBoard} onClose={closeDetail} />}
     {showDetail && !fileHistory && !blame && !uncommitted && !worktreeCard && <CommitPanel repositoryId={repository.id} {...commitState} onClose={closeDetail} onParent={jump} onFile={openFile}
-      openPath={diff && !diff.section ? diff.file : null} onFileMenu={(path, x, y) => setFileMenu({ path, x, y })} onConsole={onConsole} range={range} commitColors={commitColors} remotes={remotes}
+      openPath={diff && !diff.section ? diff.file : null} onFileMenu={(path, x, y) => { setWorktreeMenu(null); setMenu(null); setRefMenu(null); setFileMenu({ path, x, y }); }} onConsole={onConsole} range={range} commitColors={commitColors} remotes={remotes}
       mark={commitState.commit ? marks[commitState.commit.oid] || null : null} onSetMark={applyMark} onClearMark={removeMark} />}
+    {worktreeTools && <WorktreeActions repository={repository} base={worktreeBoard.base} others={worktreeBoard.worktrees}
+      menu={worktreeMenu} onClose={() => setWorktreeMenu(null)} operation={operation} busy={working || Boolean(toolbarBusyReason)} platform={platform} editor={editor}
+      onShow={oid => void jump(oid)} onOpen={folder => openTab(() => window.twig.openWorktree(repository.id, folder))} onBoard={openBoard}
+      onDialog={setDialog} onWorkspace={onWorkspace} setNote={setNote} setWorking={setWorking}
+      onRemoved={folder => latest.current.removedWorktree(folder)}
+      refresh={() => setRefreshPresses(value => value + 1)}
+      onChanged={({ history = false } = {}) => { if (history) void reload(); void refreshOperation(); onRepositoryChanged?.(); }} />}
     {fileMenu && <Menu x={fileMenu.x} y={fileMenu.y} label={t`Actions for ${fileMenu.path}`} onClose={() => setFileMenu(null)}
       items={buildFileMenu({
         path: fileMenu.path, platform, editor,

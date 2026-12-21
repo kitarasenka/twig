@@ -1,7 +1,7 @@
 {
   "name": "twig",
-  "version": "0.26.0",
-  "releaseDate": "2026-11-10",
+  "version": "0.27.0",
+  "releaseDate": "2026-12-21",
   "private": true,
   "type": "module",
   "description": "Desktop Git client with a built-in MCP server for AI coding agents",
@@ -29,7 +29,8 @@
     "test:smoke": "npm run build && node scripts/smoke.mjs && node scripts/startup-smoke.mjs && node scripts/history-smoke.mjs && node scripts/reload-race-smoke.mjs && node scripts/graph-scroll-smoke.mjs && node scripts/blame-smoke.mjs && node scripts/worktree-smoke.mjs && node scripts/ops-smoke.mjs && node scripts/drop-smoke.mjs && node scripts/browse-smoke.mjs && node scripts/profile-smoke.mjs && node scripts/repositories-smoke.mjs && node scripts/flows-smoke.mjs && node scripts/failure-smoke.mjs && node scripts/trust-smoke.mjs && node scripts/ssh-undo-smoke.mjs && node scripts/askpass-smoke.mjs && node scripts/automations-smoke.mjs && node scripts/sandbox-smoke.mjs && node scripts/reflog-smoke.mjs && node scripts/tools-smoke.mjs && node scripts/worktree-graph-smoke.mjs && node scripts/everyday-smoke.mjs && node scripts/mcp-smoke.mjs && node scripts/image-smoke.mjs && node scripts/i18n-smoke.mjs && node scripts/polish-smoke.mjs && node scripts/highlight-smoke.mjs"
   },
   "dependencies": {
-    "@fontsource/fira-sans": "^5.2.0"
+    "@fontsource/fira-sans": "^5.2.0",
+    "diff": "9.0.0"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
@@ -42,6 +43,7 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^5.2.0",
     "globals": "^16.0.0",
+    "js-tiktoken": "1.0.21",
     "lucide-react": "^0.468.0",
     "playwright": "^1.56.0",
     "prismjs": "1.30.0",

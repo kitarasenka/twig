@@ -246,3 +246,8 @@ button.danger:disabled { border-color: var(--border); }
 .board-compare-files tbody tr:hover { background: var(--surface-hover); }
 .board-compare-files tbody tr.selected > * { background: var(--accent-bg); }
 .board-compare-files td { font-family: var(--font-mono); font-size: var(--text-xs); }
+
+.apply-dialog .stash-files { max-height: none; }
+.apply-file { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row-height); }
+.apply-file code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.apply-file small { flex-shrink: 0; }

@@ -2,10 +2,10 @@
 
 **A desktop Git client with a built-in MCP server.** You work with the graph,
 line-level staging, rebase and Undo. Claude Code, Codex or Cursor connect to the
-same repositories over MCP: they see what you selected, spend fewer tokens than
-with `git`, and can only *propose* a commit; you press Commit in 🌱 Twig.
+same repositories over MCP. They see your selection, can narrow a diff to the files
+they need and can propose a commit for you to approve in 🌱 Twig.
 
-**Current version: 0.26.0.** Released 2026-11-10; see [CHANGELOG.md](CHANGELOG.md).
+**Current version: 0.27.0.** Released 2026-12-21; see [CHANGELOG.md](CHANGELOG.md).
 macOS, Windows and Linux · [Website](https://kitarasenka.github.io/twig/) ·
 [Download](https://github.com/kitarasenka/twig/releases/latest) · [MCP docs](docs/mcp.md)
 
@@ -20,25 +20,64 @@ macOS, Windows and Linux · [Website](https://kitarasenka.github.io/twig/) ·
 
 ## Why 🌱 Twig
 
-An agent can already run `git`. 🌱 Twig gives it only what is cheaper than `git`,
-or what `git` can't give at all:
+An agent can see the commit or file you selected in 🌱 Twig, read just the changes
+it needs, and ask you to review a commit before you push. You can follow each
+request in the console.
 
-| Task | Agent with `git` | Agent with 🌱 Twig |
-| --- | --- | --- |
-| When did this code appear or disappear? | `git log -S … -p` returns every hunk of every matching file: 3,969–189,272 tokens | `search_history` returns the lines around each match: 893–9,202 tokens, **3–63× less** |
-| Who changed these lines, and why? | `git blame`, then `git log -1` per commit: 3–9 calls, 5,120–19,922 tokens | `get_blame`: one call, 414–1,017 tokens, **−92…−95 %** |
-| What changed? | `git status` + `git diff --stat`: 295–1,112 tokens | `list_changes`: one call, 102–555 tokens, **2–3× less** |
-| Explain the commit I'm looking at | you paste the hash | it sees what is selected in 🌱 Twig |
-| A 12 MB lock file in the diff | all of it lands in the context | one line: its size and the command that reads it |
-| Commit and push | the agent runs them | the agent proposes; you press Commit, and Undo works |
-| What you see | the agent's terminal | each request in 🌱 Twig's console, tagged MCP |
+### How many tokens does that save?
 
-Measured with Claude Opus 5.5 on real changes from two repositories, 8–9 October 2026
-([method and full tables](https://kitarasenka.github.io/twig/mcp.html#tokens)). To be
-fair: diffs aren't compressed, so reading every change for a commit message saves only
-4–10 %, mostly by taking 2–5 calls instead of 5–9. Against `git log -S … -p | grep -C3`,
-search is still 16–37 % smaller. The six read tools' descriptions cost 2,563 tokens once
-per session.
+Twig used fewer tokens than compact Git in **19 of 28 tasks** with the tools
+already loaded. Most of the savings came from selecting relevant lines or
+grouping repeated information. These are totals by task type on pinned revisions
+of Twig and Ghost Garden. Each count includes the request and response.
+
+| Task | Cases | Git | Compact Git | Twig | Twig vs compact Git |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Summarize changed files | 4 | 1,485 | 898 | 683 | −215 (−23.9%) |
+| Find changes with code excerpts | 5 | 222,289 | 13,329 | 11,375 | −1,954 (−14.7%) |
+| Find commits without excerpts | 5 | 10,510 | 835 | 984 | +149 (+17.8%) |
+| Attribute lines to commits | 3 | 23,404 | 1,659 | 1,419 | −240 (−14.5%) |
+| Read one selected folder | 3 | 9,516 | 9,485 | 9,733 | +248 (+2.6%) |
+| Read all changes for a commit message | 4 | 67,854 | 66,656 | 66,127 | −529 (−0.8%) |
+| Review a complete commit | 4 | 69,061 | 68,829 | 67,715 | −1,114 (−1.6%) |
+| **All tasks with tools loaded** | **28** | **404,119** | **161,691** | **158,036** | **−3,655 (−2.3%)** |
+| **All tasks with one setup** | **28** | **404,119** | **161,691** | **159,353** | **−2,338 (−1.4%)** |
+
+The last row models one session with each task run once. It adds 1,317 tokens
+for six read schemas and the shared instructions. The same setup would outweigh
+the savings on any single task here compared with compact Git. Large unfiltered
+patches account for much of the gap with ordinary Git.
+
+- `list_changes` puts status and line counts next to each path. Use `paths` and
+  `excludePaths` to narrow the review. For one 28-file change, reading just
+  `main/mcp/` took 7,048 tokens in Twig versus 26,461 for all patches. Compact Git
+  took 6,832 for that same folder.
+- `search_history` keeps excerpts around matches. Looking up `undo.perform` took
+  5,972 tokens with excerpts and 309 with `diffs: false`. If the commit list is
+  enough, a short `git log` took 266.
+- `get_blame` groups adjacent lines by commit and prints each subject once.
+  The compact Git comparison also groups lines and fetches subjects in a batch.
+
+Measured locally on 21 December 2026 with `o200k_base`.
+[Compare all 28 tasks and first requests](https://kitarasenka.github.io/twig/mcp.html#tokens)
+· [Method and commands](docs/mcp.md#measuring-token-use) · [Data](site/mcp-benchmark.json)
+
+### Checking edits over a session
+
+Start with `list_changes({"outline":true})` for a grouped overview, then read
+selected hunks using the snapshot ID. Pass the latest ID as `since` after each
+edit. For a full initial patch use `{"diffs":true,"snapshot":true}`.
+
+| 12 scripted steps | Git rereads all | Git knows the file | Git has a prior copy | Twig including setup |
+| --- | ---: | ---: | ---: | ---: |
+| Read all changes, check ten edits, final status | 266,585 | 46,280 | 26,226 | 25,983 |
+| Review a commit and the worktree, check six edits, final status | 151,263 | 17,534 | 3,452 | 6,617 |
+
+The last Git column assumes a previous copy is available at no token cost.
+In the review it used fewer tokens than Twig. Git's overview gives statistics
+while Twig also lists symbols and numbered hunks. These are two example
+workflows. [Profiles and snapshot limits](docs/mcp.md#incremental-review)
+· [Replay the measurements](docs/mcp.md#multi-step-sessions)
 
 As a Git client, 🌱 Twig keeps you in charge:
 
@@ -56,9 +95,9 @@ As a Git client, 🌱 Twig keeps you in charge:
 | Tool | Gives the agent |
 | --- | --- |
 | `get_workspace_context` | branch, upstream, an operation in progress, file counts, the other connected repositories |
-| `list_changes` | changed files as `M +2 -1 path`; with `diffs: true`, every patch in one call |
-| `get_commit` | the message and every file's patch in one call |
-| `search_history` | when code appeared or disappeared (`-S`, `-G`), or commits by message or author; only the lines around each match |
+| `list_changes` | changed files and line counts, optional patches, `paths` and `excludePaths` filters |
+| `get_commit` | message, parents and patches for all or selected files against the first parent |
+| `search_history` | matching code (`-S`, `-G`) or just the commits with `diffs: false`, plus message and author search |
 | `get_blame` | runs of lines per commit, each commit's subject once |
 | `get_ui_context` | what is open in 🌱 Twig: commit, range, file |
 | `propose_commit`, `new_version` | a dialog in 🌱 Twig with the files, the message, a version bump and a tag; you commit, push or cancel |

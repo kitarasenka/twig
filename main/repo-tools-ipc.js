@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain } from 'electron';
+import { app, dialog, ipcMain, shell } from 'electron';
 import { nt } from './language.js';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -9,9 +9,11 @@ import { loadRepositoryStats, runMaintenance } from './git/maintenance.js';
 import { MAINTENANCE_TASKS } from './git/maintenance-plan.js';
 import { checkPatch, exportName, exportPatches, inspectPatch, readPatchFile, validateExport } from './git/patches.js';
 import { loadSubmodules, submoduleDirectory, updateSubmodules } from './git/submodules.js';
-import { addWorktree, agentBranch, canonicalFolder, checkAgentFolder, findWorktree, folderName, linkedCheckouts, loadWorktrees, pruneWorktrees, removeWorktree, suggestWorktreePath } from './git/worktrees.js';
+import { addWorktree, agentBranch, canonicalFolder, checkAgentFolder, findWorktree, folderName, linkedCheckouts, loadWorktrees, pruneWorktrees, removeWorktree, suggestWorktreePath, unlockWorktree } from './git/worktrees.js';
 import { compareWorktrees, excludeAgentFolder, finishWorktree, loadGraphWorktrees, loadWorktreeBoard, loadWorktreeCompareDiff, loadWorktreeFileDiff, loadWorktreeReview, planSquash,
-  squashWorktree } from './git/worktree-board.js';
+  squashWorktree, planApply, applyWorktree } from './git/worktree-board.js';
+import { planOpenFolder } from './editor.js';
+import { editorExists, launchEditor } from './files-ipc.js';
 import { validateOid } from './git/commit.js';
 import { validateRefName } from './git/refs-ops.js';
 import { stepReason, triggerPipeline } from './automation/engine.js';
@@ -23,7 +25,7 @@ import { ui } from '../renderer/src/i18n/i18n.js';
  * its frame and the argument count, and resolves the repository only from the
  * saved list — a path from the renderer is never trusted as a repository.
  */
-export function registerRepoToolsIpc(getWindow, entryUrl, { repositories, journal, undo, patchFiles, folders, automations, automationRuns, automationPath = null, confirmRepository = async () => true, pendingProposals = () => new Set(), connectedAgents = () => [] }) {
+export function registerRepoToolsIpc(getWindow, entryUrl, { repositories, journal, undo, patchFiles, folders, automations, automationRuns, automationPath = null, editor, confirmRepository = async () => true, pendingProposals = () => new Set(), connectedAgents = () => [] }) {
   const jobs = new Map();
 
   function repository(id) {
@@ -102,6 +104,38 @@ export function registerRepoToolsIpc(getWindow, entryUrl, { repositories, journa
   });
 
   // --- worktrees -------------------------------------------------------------------------------
+  async function intactFolder(options, folder) {
+    const found = await findWorktree({ ...options, path: folder });
+    if (found.prunable || found.bare || (!found.main && !(await linkedCheckouts(options)).get(canonicalFolder(found.path))?.intact)) {
+      throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
+    }
+    return found;
+  }
+  handler('worktrees:reveal', 2, async (options, folder) => {
+    const found = await intactFolder(options, folder);
+    shell.showItemInFolder(found.path);
+    return { ok: true };
+  });
+  handler('worktrees:open-folder', 2, async (options, folder) => {
+    const found = await intactFolder(options, folder);
+    const pathString = await automationPath;
+    const plan = planOpenFolder({ settings: editor.get(), folder: found.path, pathString, exists: editorExists });
+    if (plan.kind === 'refused') return { ok: false, message: plan.message };
+    return launchEditor({ ...plan, cwd: options.cwd, log: journal, pathString });
+  });
+  handler('worktrees:unlock', 2, async (options, folder) => {
+    await intactFolder(options, folder);
+    return undo.perform(options.cwd, 'worktrees:unlock', [], () => unlockWorktree({ ...options, folder }));
+  });
+  handler('worktrees:apply-plan', 2, (options, folder) => planApply({ ...options, folder }));
+  handler('worktrees:apply', 3, async (options, folder, request) => {
+    if (!request || typeof request !== 'object' || Array.isArray(request) || Object.keys(request).sort().join() !== 'baseOid,branchOid,fingerprint'
+      || typeof request.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(request.fingerprint)) throw new TypeError('Invalid apply request');
+    validateOid(request.branchOid); validateOid(request.baseOid);
+    const plan = await planApply({ ...options, folder });
+    const undoCwd = sameFolder(plan.basePath, options.cwd) ? options.cwd : plan.basePath;
+    return undo.perform(undoCwd, 'worktrees:apply', [], () => applyWorktree({ ...options, folder, ...request }));
+  });
   handler('worktrees:list', 1, options => loadWorktrees(options));
   /** The board: every worktree with its changes, how far it is from the base, and a waiting proposal. */
   /** `fresh` reads every worktree; without it, only those whose HEAD or branch moved since the last read. */
@@ -156,14 +190,14 @@ export function registerRepoToolsIpc(getWindow, entryUrl, { repositories, journa
   });
   handler('worktrees:remove', 3, async (options, folder, force) => {
     if (typeof force !== 'boolean') throw new TypeError('Invalid worktree request');
-    await findWorktree({ ...options, path: folder });
+    await intactFolder(options, folder);
     const result = await undo.perform(options.cwd, 'worktrees:remove', [], () => removeWorktree({ ...options, path: folder, force }));
     if (!result.ok) return result;
     return { ...result, workspace: await closeTabOf(result.path) };
   });
   /** Removes a worktree whose work is in the base, and its branch. */
   handler('worktrees:finish', 2, async (options, folder) => {
-    await findWorktree({ ...options, path: folder });
+    await intactFolder(options, folder);
     const result = await undo.perform(options.cwd, 'worktrees:finish', [], () => finishWorktree({ ...options, folder }));
     if (!result.path) return result;
     return { ...result, workspace: await closeTabOf(result.path) };
@@ -194,6 +228,7 @@ export function registerRepoToolsIpc(getWindow, entryUrl, { repositories, journa
   handler('worktrees:squash', 3, async (options, folder, request) => {
     if (!request || typeof request !== 'object' || typeof request.message !== 'string' || request.message.length > 100_000) throw new TypeError('Invalid squash request');
     validateOid(request.branchOid); validateOid(request.baseOid);
+    await intactFolder(options, folder);
     const plan = await planSquash({ ...options, folder });
     if (plan.problem) return { ok: false, message: plan.problem };
     // Git names the base folder resolved; Undo keys on the folder as the tab holds it.

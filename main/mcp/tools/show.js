@@ -1,6 +1,8 @@
 import { loadCommit, loadCommitDiffs, resolveRevision, validateRevision } from '../../git/commit.js';
 import { loadCommitNumstat } from '../../git/numstat.js';
 import { McpError, checked } from '../errors.js';
+import { fileFilter } from '../file-selection.js';
+import { readHunks, reviewScope, saveReview } from '../snapshots.js';
 import { fileLine, repositoryPreamble, shortHash } from '../serialize.js';
 import { fileBlocks, fitPatches, leftOutLine, patchBudget, shellWord, sizeReason, unifiedFlag } from '../file-patches.js';
 
@@ -16,10 +18,11 @@ async function resolveCommit(ctx, repo, hash) {
 
 const totalsLine = totals => `${totals.files} ${totals.files === 1 ? 'file' : 'files'}, +${totals.insertions} -${totals.deletions}`;
 
-async function commitWithCounts(ctx, repo, oid) {
+async function commitWithCounts(ctx, repo, oid, filter) {
   const commit = await loadCommit({ cwd: repo.path, log: ctx.log, oid });
+  const selected = filter ? commit.files.filter(filter) : commit.files;
   const counts = await loadCommitNumstat({ cwd: repo.path, log: ctx.log, oid, parent: commit.parents[0] ?? null });
-  const files = commit.files.map(file => {
+  const files = selected.map(file => {
     const count = counts.get(file.path);
     return {
       path: file.path, letter: file.status,
@@ -49,10 +52,13 @@ export function showCommand(commit, paths, context) {
  * not fit are listed with the git command that reads them.
  */
 export async function getCommit(ctx, args) {
+  const filter = fileFilter(args);
   const repo = ctx.repository(args.repository);
   const oid = await resolveCommit(ctx, repo, args.hash);
-  const { commit, files, totals } = await commitWithCounts(ctx, repo, oid);
+  if (args.hunks !== undefined) return readHunks(ctx, args, repo, oid);
+  const { commit, files, totals } = await commitWithCounts(ctx, repo, oid, filter);
   const page = files.slice(0, COMMIT_FILE_LIMIT);
+  const review = reviewScope(ctx, args, repo, { commit: oid, complete: page.length === files.length });
   const { author } = commit;
   const lines = [
     `${commit.oid} ${commit.subject}`,
@@ -61,9 +67,9 @@ export async function getCommit(ctx, args) {
     `parents: ${commit.parents.length ? commit.parents.map(shortHash).join(' ') : 'none (root commit)'}`
   ];
   const body = commit.body.trim();
-  if (body) lines.push('', body, '');
-  lines.push(`${totalsLine(totals)}${commit.parents.length > 1 ? ' against the first parent' : ''}:`);
-  if (!args.diffs) lines.push(...page.map(fileLine));
+  if (body && !review) lines.push('', body, '');
+  lines.push(`${filter ? 'filtered: ' : ''}${totalsLine(totals)}${commit.parents.length > 1 ? ' against the first parent' : ''}:`);
+  if (!args.diffs && !review) lines.push(...page.map(fileLine));
   else {
     const command = paths => showCommand(commit, paths, args.contextLines);
     const read = file => command([file.path]);
@@ -72,10 +78,13 @@ export async function getCommit(ctx, args) {
     const readable = page.filter(file => !file.note && !file.binary);
     const patches = await loadCommitDiffs({ cwd: repo.path, log: ctx.log, oid, paths: readable.map(file => file.path), context: args.contextLines });
     for (const file of readable) file.patch = patches.get(file.path);
-    fitPatches(page, budget);
-    lines.push(...fileBlocks(page));
-    const left = leftOutLine(page, command);
-    if (left) lines.push(left);
+    if (review) lines.push(saveReview(ctx, args, review, page, lines.join('\n')));
+    else {
+      fitPatches(page, budget);
+      lines.push(...fileBlocks(page));
+      const left = leftOutLine(page, command);
+      if (left) lines.push(left);
+    }
   }
   if (page.length < files.length) lines.push(`… ${files.length - page.length} more files: git show --name-status ${shortHash(oid)}`);
   return `${repositoryPreamble(repo)}${lines.join('\n')}\n`;

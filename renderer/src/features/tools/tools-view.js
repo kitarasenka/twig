@@ -6,7 +6,8 @@
  * translates them where it shows them.
  */
 
-import { mark, t, tn } from '../../i18n/i18n.js';
+import { finishFirst } from '../../../../main/git/operation-words.js';
+import { mark, t, tn, tr } from '../../i18n/i18n.js';
 
 const short = oid => (oid ? oid.slice(0, 7) : '');
 
@@ -62,9 +63,10 @@ export function worktreeBadges(entry) {
 /** Why a worktree cannot be removed from here, or undefined. */
 export function worktreeRemoveReason(entry, busy = false) {
   if (busy) return t('Wait for the current action');
+  if (entry.forged) return t('The .git file of this folder does not lead to its repository.');
   if (entry.main) return t('The main worktree holds the repository itself');
   if (entry.current) return t('This is the worktree open in this tab');
-  if (entry.locked) return t`Locked: ${entry.locked}. Unlock it with git worktree unlock first`;
+  if (entry.locked) return t`Locked: ${entry.locked}. Choose Unlock… first`;
   if (entry.prunable) return t('Its folder is gone; Prune forgets it');
   return undefined;
 }
@@ -128,6 +130,7 @@ export const graphBadges = card => boardBadges(card).filter(badge => badge !== '
 /** Why the worktree cannot be squashed into the base from its card, or undefined. */
 export function squashReason(card, base, busy = false) {
   if (busy) return t('Wait for the current action');
+  if (card.forged) return t('The .git file of this folder does not lead to its repository.');
   if (card.main) return t('This is the base');
   if (!base) return t('The main worktree is not on a branch');
   if (!card.branch) return t('This worktree is not on a branch');
@@ -173,4 +176,12 @@ export function compareCell(side) {
 /** Other worktrees a card can be compared with: not the base, not itself, with files. */
 export function compareChoices(worktrees, path) {
   return worktrees.filter(entry => !entry.main && !entry.bare && !entry.prunable && entry.path !== path);
+}
+
+/** Shared mutation gate, with the operation's own words. */
+export function worktreeMutationReason(card, operation, busy) {
+  if (card.forged) return t('The .git file of this folder does not lead to its repository.');
+  if (busy) return t('Wait for the current action');
+  if (operation?.kind && operation.kind !== 'none') return tr(finishFirst(operation.kind));
+  return undefined;
 }

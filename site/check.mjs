@@ -9,6 +9,18 @@ const builtHow = new URL('dist/how-it-works.html', import.meta.url).href;
 const builtRoot = new URL('dist/', import.meta.url).href;
 const artifacts = new URL('../artifacts/', import.meta.url);
 const manifest = JSON.parse(await readFile(new URL('dist/downloads.json', import.meta.url), 'utf8'));
+const benchmark = JSON.parse(await readFile(new URL('dist/mcp-benchmark.json', import.meta.url), 'utf8'));
+const { profiles, scenarios } = benchmark.sessions;
+assert.equal(profiles.read, benchmark.instructions + benchmark.readTools);
+assert.equal(profiles.full, benchmark.instructions + benchmark.allTools);
+const methods = ['git', 'focused', 'cached', 'twig'];
+for (const { profile, steps, totals } of scenarios) {
+  assert.equal(steps.length, 12);
+  for (const method of methods) {
+    const sum = steps.reduce((total, step) => total + step[method], 0);
+    assert.equal(totals[method], sum + (method === 'twig' ? profiles[profile] : 0));
+  }
+}
 // Download links may be a sibling downloads/ path or an absolute off-site URL
 // (GitHub Releases). Resolve both against the page origin for matching.
 const downloadUrl = ({ href }) => new URL(href, base + '/').href;
@@ -167,6 +179,12 @@ try {
   // JS from the built file (site.js must not assume the main page's tabs).
   await page.goto(base);
   assert.equal(await page.locator('#mcp .agent-card').count(), 1, 'the main page carries the MCP teaser');
+  const setup = benchmark.readTools + benchmark.instructions;
+  const sums = ['git', 'compact', 'twig'].map(key => benchmark.rows.reduce((sum, row) => sum + row[key], 0));
+  const session = sums[2] + setup;
+  const overview = (await page.locator('#why .section-heading > p').innerText()).replace(/\s/g, '').replace('−', '-').replaceAll(',', '.');
+  assert.ok(overview.includes(String(sums[1])) && overview.includes(String(session)));
+  assert.ok(overview.includes(`${Number((100 * (session - sums[1]) / sums[1]).toFixed(1))}%`));
   await page.locator('#mcp a[href="mcp.html"]').click();
   assert.equal(new URL(page.url()).pathname, '/mcp.html');
   for (const width of [375, 768, 1024, 1440]) {
@@ -178,6 +196,48 @@ try {
     assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth), false, `mcp.html overflow at ${width}px: ${overflow.join(', ')}`);
     assert.match(await page.locator('.hero-copy > .eyebrow').innerText(), new RegExp(`v${manifest.version.replace(/\./g, '\\.')}`));
     assert.deepEqual(await page.locator('.tool-grid article > code').allInnerTexts(), TOOLS.map((tool) => tool.name), 'every tool of the catalog is listed, and nothing else');
+    const longRuns = await page.locator('#session-results data').evaluateAll(cells => cells.map(cell => Number(cell.textContent.replace(/\s/g, ''))));
+    assert.deepEqual(longRuns, methods.flatMap(key => scenarios.map(({ totals }) => totals[key])));
+    const savings = await page.locator('#session-results small').evaluateAll(cells =>
+      cells.map(cell => cell.innerText.replace(/\s/g, '').replace('−', '-').replace(',', '.')));
+    assert.deepEqual(savings, methods.slice(0, 3).flatMap(key => scenarios.map(({ totals }) => {
+      const difference = Number((100 * (totals.twig - totals[key]) / totals[key]).toFixed(1));
+      return `Twig${difference > 0 ? '+' : ''}${difference}%`;
+    })));
+    assert.ok(await page.locator('#session-results').evaluate(table => table.scrollWidth <= table.parentElement.clientWidth + 1));
+    if (width === 375 || width === 1440) {
+      await page.locator('#sessions').screenshot({ path: new URL(`site-mcp-sessions-${width}.png`, artifacts).pathname });
+    }
+    const measured = await page.locator('#benchmark tbody tr:not(.token-group)').evaluateAll(rows =>
+      rows.map(row => [...row.querySelectorAll('td data')].map(cell => Number(cell.textContent.replace(/\s/g, '')))));
+    const expected = benchmark.rows.map(row => [row.git, row.compact, row.twig, row.twig + setup]);
+    assert.deepEqual(measured.sort(), expected.sort(), 'every scenario includes compact Git and the first Twig request');
+    const totals = await page.locator('#benchmark tfoot data').evaluateAll(cells => cells.map(cell => Number(cell.value)));
+    assert.deepEqual(totals, [...sums, session], 'the session loads the schemas just once');
+    for (const key of ['compact', 'git']) {
+      if (key === 'git') await page.locator('#base-compact').press('ArrowRight');
+      assert.ok(await page.locator(`#base-${key}`).isChecked());
+      const wins = benchmark.rows.filter(row => row.twig < row[key]).length;
+      assert.equal(await page.locator('.benchmark-controls strong:visible').innerText(), `${wins} из ${benchmark.rows.length}`);
+      const differences = await page.locator('#benchmark td small:visible').evaluateAll(cells =>
+        cells.map(cell => [cell.dataset.against, cell.innerText.replace(/\s/g, '').replaceAll('−', '-').replace(',', '.')]));
+      const expectedDifferences = [...measured, totals].flatMap(row => row.slice(2).map(cost => {
+        const base = row[key === 'git' ? 0 : 1];
+        const delta = cost - base;
+        const sign = delta > 0 ? '+' : '';
+        return [key, `${sign}${delta}(${sign}${Number((100 * delta / base).toFixed(1))}%)`];
+      }));
+      assert.deepEqual(differences.sort(), expectedDifferences.sort(), `cost and percentage vs ${key} at ${width}px`);
+    }
+    await page.locator('#base-git').press('ArrowLeft');
+    assert.ok(await page.locator('#benchmark').evaluate(table =>
+      table.scrollWidth <= table.parentElement.clientWidth && table.querySelector('th[scope="row"]').clientWidth > 100
+      && [...table.querySelectorAll('td')].every(cell => cell.scrollWidth <= cell.clientWidth + 1)),
+    'benchmark numbers and row labels fit');
+    if (width === 375 || width === 1440) {
+      await page.locator('.benchmark-panel').evaluate(panel => panel.scrollIntoView());
+      await page.screenshot({ path: new URL(`site-mcp-benchmark-${width === 375 ? 'mobile' : 'desktop'}.png`, artifacts).pathname });
+    }
     for (const img of await page.locator('img').all()) {
       await img.scrollIntoViewIfNeeded();
       assert.equal(await img.evaluate((element) => element.complete && element.naturalWidth > 0), true);

@@ -11,7 +11,7 @@ import { parseNumstat, buildWorktreeNumstatArgv, buildCommitNumstatArgv } from '
 import { buildCommitDiffsArgv, validateRevision } from '../../main/git/commit.js';
 import { buildDiffArgv, buildDiffsArgv, buildUntrackedDiffArgv, chunkPath } from '../../main/git/worktree.js';
 import { splitPatchFiles, parseFilePatchV1 } from '../../main/git/diff-parser.js';
-import { TOOLS, PROTOCOL_VERSIONS, CWD_META, negotiateVersion, toolResult } from '../../main/mcp/protocol.mjs';
+import { TOOLS, INSTRUCTIONS, PROTOCOL_VERSIONS, CWD_META, negotiateVersion, toolResult } from '../../main/mcp/protocol.mjs';
 import { TOOL_NAMES, bindTools } from '../../main/mcp/tools/index.js';
 import { validateArguments, readCursor } from '../../main/mcp/arguments.js';
 import { McpError, ERROR_CODES } from '../../main/mcp/errors.js';
@@ -35,9 +35,12 @@ import { isUserCommand } from '../../renderer/src/app/command-source.js';
 import { buildUiContext } from '../../renderer/src/features/graph/ui-context-report.js';
 import { mcpStatusLine, mcpSummary, mcpToolTitle } from '../../renderer/src/features/settings/mcp-view.js';
 import { HISTORY_REFS } from '../../main/git/history-refs.js';
+import { checkReview } from './mcp-review.mjs';
 
 // --- the catalog: read-only, and nothing that runs commands ----------------------------
 assert.deepEqual(TOOLS.map(tool => tool.name), TOOL_NAMES, 'every catalog entry has an implementation, in the same order');
+assert.equal(TOOLS.filter(tool => tool.annotations.readOnlyHint).length, 6);
+assert.ok(!JSON.stringify(TOOLS).includes(INSTRUCTIONS), 'shared instructions belong only to initialize');
 // Every tool reads, except the three that propose a commit (or a release) for the person to confirm (scripts/checks/mcp-commit.mjs).
 for (const tool of TOOLS.filter(item => !['propose_commit', 'new_version', 'await_commit'].includes(item.name))) {
   assert.equal(tool.annotations.readOnlyHint, true, tool.name);
@@ -178,6 +181,13 @@ assert.ok(buildUntrackedDiffArgv({ path: 'n.txt' }).includes('--no-index'));
     assert.throws(() => validateArguments(schema, bad), error => error.code === 'INVALID_ARGUMENT', JSON.stringify(bad));
   }
   const search = TOOLS.find(tool => tool.name === 'search_history').inputSchema;
+  assert.equal(validateArguments(search, { query: 'x' }).diffs, true);
+  assert.throws(() => validateArguments(search, { query: 'x', diffs: 'false' }), error => error.code === 'INVALID_ARGUMENT');
+  for (const field of ['paths', 'excludePaths']) {
+    for (const bad of ['src', [], [null], [42], [['nested']], ['a\0b'], ['x'.repeat(4097)], Array(201).fill('x')]) {
+      assert.throws(() => validateArguments(schema, { hash: 'HEAD', [field]: bad }), error => error.code === 'INVALID_ARGUMENT');
+    }
+  }
   assert.equal(validateArguments(search, { query: 'x', branch: null }).branch, null, 'a nullable argument accepts null');
   assert.equal(readCursor(undefined), 0);
   assert.equal(readCursor('40'), 40);
@@ -370,6 +380,7 @@ try {
     const init = await session.handle({ jsonrpc: '2.0', id: 'i', method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'check', version: '1' } } });
     assert.equal(init.result.protocolVersion, '2025-03-26');
     assert.equal(init.result.serverInfo.version, '9.9.9');
+    assert.equal(init.result.instructions, INSTRUCTIONS);
     assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
     assert.equal(await session.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null, 'notifications get no answer');
     assert.equal((await session.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).result.tools.length, TOOLS.length);
@@ -471,6 +482,23 @@ try {
     assert.ok(all.includes('## M +2 -0 src/app.js\n@@ -1 +1,3 @@\n export const one = 1;\n+export const two = 2;\n+export const three = 3;\n'));
     assert.ok(all.includes('## ? +2 -0 notes/todo.txt\n@@ -0,0 +1,2 @@\n+one\n+two'));
     assert.ok(all.includes('## D +0 -1 docs/guide.md\n@@ -1 +0,0 @@\n-Read me.'));
+    const selected = { repository: main.cwd, paths: ['README.md', './src/', 'notes', 'README.md'], excludePaths: ['src/app.js'], diffs: true };
+    const filtered = await call('list_changes', selected);
+    assert.match(filtered, /^on main \(filtered\): 1 staged, 1 unstaged, 1 untracked\n/);
+    assert.deepEqual(sections(filtered), {
+      staged: ['M +2 -0 README.md'], unstaged: ['M +1 -0 README.md'], untracked: ['? +2 -0 notes/todo.txt']
+    });
+    assert.doesNotMatch(filtered, /guide|src\/|export const/);
+    const firstPage = await call('list_changes', { ...selected, diffs: false, limit: 2 });
+    assert.match(firstPage, /… 1 more: list_changes with cursor "2"\n$/);
+    assert.deepEqual(sections(await call('list_changes', { ...selected, limit: 2, cursor: '2' })), { untracked: ['? +2 -0 notes/todo.txt'] });
+    for (const name of ['sr', 'src/*.js', ':(glob)**', '--all', 'notes/todo']) {
+      assert.equal(await call('list_changes', { ...selected, paths: [name], excludePaths: ['none'] }), 'on main: no matching changes\n');
+    }
+    for (const name of ['', '.', '../outside', 'a/../b', '/absolute', 'C:\\outside']) {
+      await expectError('INVALID_ARGUMENT', 'list_changes', { paths: [name] });
+      await expectError('INVALID_ARGUMENT', 'get_commit', { hash: 'HEAD', excludePaths: [name] });
+    }
     const tight = await call('list_changes', { repository: main.cwd, diffs: true, contextLines: 0 });
     assert.ok(tight.includes('## M +2 -0 src/app.js\n@@ -1,0 +2,2 @@ export const one = 1;\n+export const two = 2;\n+export const three = 3;\n'), `no context lines asked for, none given\n${tight}`);
     const reads = log.list().filter(entry => entry.operation === 'MCP: Read working tree diffs' || entry.operation === 'MCP: Read staged diffs').length;
@@ -524,6 +552,13 @@ try {
     const files = await call('get_commit', { ...at, hash: secondOid, diffs: false });
     assert.ok(files.endsWith('4 files, +6 -1:\nM +3 -0 README.md\nD +0 -1 docs/guide.md\nA +2 -0 notes/todo.txt\nM +1 -0 src/app.js\n'), files);
     assert.ok(!files.includes('@@'), 'diffs: false lists the files only');
+    const selected = await call('get_commit', { ...at, hash: secondOid, paths: ['notes/', 'src', 'docs'], excludePaths: ['docs/guide.md', 'notes'] });
+    assert.ok(selected.includes('filtered: 1 file, +1 -0:\n## M +1 -0 src/app.js\n@@'));
+    assert.doesNotMatch(selected, /README|guide|todo/);
+    const noFiles = await call('get_commit', { ...at, hash: secondOid, paths: ['none'] });
+    assert.ok(noFiles.endsWith('filtered: 0 files, +0 -0:\n'));
+    assert.ok((await call('get_commit', { ...at, hash: secondOid, diffs: false, excludePaths: ['README.md', 'notes', 'src'] }))
+      .endsWith('filtered: 1 file, +0 -1:\nD +0 -1 docs/guide.md\n'));
     const root = await call('get_commit', { ...at, hash: first });
     assert.ok(root.includes('\nparents: none (root commit)\n') && root.includes('## A +1 -0 README.md\n@@ -0,0 +1 @@\n+# Alpha\n'), 'a root commit against nothing');
 
@@ -546,6 +581,9 @@ try {
     const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`pack/f${String(i).padStart(2, '0')}.txt`, `${'y'.repeat(60)}\n`.repeat(30 + i)]));
     const bulk = await main.commit('Bulk files', many);
     const fitted = await call('get_commit', { ...at, hash: bulk, maxBytes: 20000 });
+    const last = await call('get_commit', { ...at, hash: bulk, paths: ['pack/f29.txt'], maxBytes: 4096 });
+    assert.match(last, /## A \+59 -0 pack\/f29.txt\n@@/);
+    assert.doesNotMatch(last, /did not fit|f28.txt/);
     assert.ok(Buffer.byteLength(fitted) <= 20000, `${Buffer.byteLength(fitted)}`);
     const blocks = [...fitted.matchAll(/^## A \+\d+ -0 pack\/f(\d\d)\.txt\n(.*)$/gm)].map(match => ({ number: Number(match[1]), next: match[2] }));
     const inlined = blocks.filter(block => block.next.startsWith('@@')).map(block => block.number);
@@ -595,6 +633,10 @@ try {
     assert.ok(answer.includes(`## M +1 -1 ${JSON.stringify('tab\there.txt')}\n@@ -1 +1 @@\n-a\n+b`), 'a quoted name is read on its own and still shown');
     assert.ok(answer.includes('## ? bin new/blob.bin'));
     assert.doesNotMatch(answer, /lockfileVersion/, 'the lock file’s content is not in the answer');
+    assert.deepEqual(sections(await call('list_changes', { repository: main.cwd, paths: ['old name.txt'] })).staged, sections(answer).staged);
+    assert.doesNotMatch(await call('list_changes', { repository: main.cwd, excludePaths: ['old name.txt'] }), /new name/);
+    assert.deepEqual(sections(await call('list_changes', { repository: main.cwd, paths: ['with space.txt', 'tab\there.txt'] })).unstaged,
+      sections(answer).unstaged.filter(line => line.includes('space') || line.includes('tab')));
 
     // Against git: the same information as `git diff --numstat` + `git diff -U1` for these files, in no more room.
     const gitText = (await main.git('diff', '--numstat')) + (await main.git('diff', '--cached', '--numstat')) + (await main.git('diff', '-U1')) + (await main.git('diff', '--cached', '-U1'));
@@ -708,6 +750,19 @@ try {
     assert.ok(!code.includes('// line 16'), 'only the lines around the match, not the whole hunk or file');
     assert.ok(code.includes('## A +2 -0 src/app.js\n@@ -0,0 +1,2 @@\n'));
     assert.ok(Buffer.byteLength(code) < 2000, `${Buffer.byteLength(code)}`);
+    const patchReads = () => log.list().filter(entry => entry.operation === 'MCP: Read search matches').length;
+    const beforeSummary = patchReads();
+    const summary = await call('search_history', { ...at, query: 'add(', diffs: false });
+    assert.deepEqual(summary.trim().split('\n'), code.split('\n').filter(line => /^(HEAD:|[0-9a-f]{12} )/.test(line)));
+    assert.equal(patchReads(), beforeSummary, 'a summary never asks Git to print a patch');
+    const summaryPage = await call('search_history', { ...at, query: 'add(', path: 'src/math.js', diffs: false, limit: 1 });
+    assert.deepEqual(commitsOf(summaryPage), [short(c3)]);
+    assert.match(summaryPage, /… more: search_history with cursor "1"\n$/);
+    const lastPage = await call('search_history', { ...at, query: 'add(', path: 'src/math.js', diffs: false, cursor: '1', limit: 1 });
+    assert.deepEqual(commitsOf(lastPage), [short(c1)]);
+    assert.doesNotMatch(lastPage, /more:|@@|##/);
+    assert.deepEqual(commitsOf(await call('search_history', { ...at, query: 'add\\(', mode: 'regex', branch: 'old', diffs: false })), [short(c1)]);
+    assert.deepEqual(commitsOf(await call('search_history', { ...at, query: 'add(', all: true, diffs: false })), commitsOf(code));
 
     const tight = await call('search_history', { ...at, query: 'add(', contextLines: 0, path: 'src/math.js' });
     assert.deepEqual(commitsOf(tight), [c3, c1].map(short), 'path keeps the commits that changed it');
@@ -793,6 +848,8 @@ try {
     assert.deepEqual((await call('get_workspace_context', { repository: 'search' })).repositories.filter(repo => repo.openInTwig).map(repo => repo.name), ['alpha']);
   }
 
+  await checkReview({ repository, call, sessionIn, other: main.cwd });
+
   // --- the socket transport and the stdio bridge, end to end ---------------------------------
   {
     const userData = path.join(root, 'user data');
@@ -809,8 +866,10 @@ try {
     assert.equal(service.config().launch.args[0], path.join(dir, 'twig-mcp.mjs'));
 
     // The bridge runs as a client would start it, from the copied folder.
-    function startBridge(cwd = process.cwd()) {
-      const child = spawn(process.execPath, [path.join(dir, 'twig-mcp.mjs')], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    function startBridge(cwd = process.cwd(), profile = 'full') {
+      const child = spawn(process.execPath, [path.join(dir, 'twig-mcp.mjs')], {
+        cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TWIG_MCP_PROFILE: profile }
+      });
       const waiting = new Map();
       let buffer = '';
       child.stdout.setEncoding('utf8');
@@ -895,7 +954,14 @@ try {
     assert.equal(coldInit.result.protocolVersion, '2024-11-05');
     assert.equal(coldInit.result.serverInfo.version, '0.0.0', 'without an endpoint file the bridge cannot know the version');
     assert.equal((await cold.request('tools/list')).result.tools.length, TOOLS.length);
+    const slim = startBridge(main.cwd, 'review');
+    await slim.request('initialize', {});
+    const slimNames = async () => (await slim.request('tools/list')).result.tools.map(tool => tool.name);
+    assert.deepEqual(await slimNames(), ['list_changes', 'get_commit']);
     await service.configure(true);
+    assert.deepEqual(await slimNames(), ['list_changes', 'get_commit'], 'the profile survives replay on reconnect');
+    assert.equal((await slim.request('tools/call', { name: 'get_ui_context' })).error.code, -32602);
+    await slim.close();
     assert.equal(text(await cold.request('tools/call', { name: 'get_ui_context', arguments: {} })).repository.path, main.cwd, 'replayed initialize, then the call');
     await cold.close();
     await service.configure(false);

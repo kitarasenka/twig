@@ -6,7 +6,7 @@ import { CommandLog } from '../../main/command-log.js';
 import { runGit } from '../../main/git/exec.js';
 import { UndoService } from '../../main/undo.js';
 import { captureState } from '../../main/git/undo-snapshot.js';
-import { INDEX_KINDS, UNDOABLE_KINDS, buildUndoPlan, inverseReason, undoLabel } from '../../main/git/undo-plan.js';
+import { undoScope, INDEX_KINDS, UNDOABLE_KINDS, buildUndoPlan, inverseReason, undoLabel } from '../../main/git/undo-plan.js';
 import { discardFile, loadDiscards, restoreDiscard } from '../../main/git/discard.js';
 import { finishFirst, stepNote } from '../../main/git/operation-words.js';
 import { syncFinished, syncRunning, syncWait } from '../../renderer/src/app/sync-words.js';
@@ -342,12 +342,16 @@ try {
     const source = await readFile(new URL(`../../renderer/src/${file}`, import.meta.url), 'utf8');
     assert.ok(!/t`\$\{(?:mode|syncing|operation\.kind|busyOp)\}|the \$\{(?:operation\.kind|busyOp)\}|Wait for \$\{/.test(source), `${file} puts an internal name in a sentence`);
   }
+  assert.equal(undoScope('worktrees:apply'), 'all');
+  assert.match(inverseReason('worktrees:unlock', none, none, []), /Unlocking.*ends/);
   const head = 'a'.repeat(40);
   const states = { before: { ...none, head }, after: { ...none, head, branch: 'main' } };
+  assert.deepEqual(buildUndoPlan({ kind: 'worktrees:apply', ...states, args: [] }, 'undo').commands, [['reset', '--merge']]);
+  assert.throws(() => buildUndoPlan({ kind: 'worktrees:apply', ...states, args: [] }, 'redo'), /no Redo/);
   const entry = kind => ({ kind, ...states, args: ['name', head, true] });
   for (const kind of UNDOABLE_KINDS) {
     const args = kind.includes('discard') ? { paths: ['a.txt'], removed: [], before: head, after: head } : entry(kind).args;
-    for (const direction of ['undo', 'redo']) {
+    for (const direction of (kind === 'worktrees:apply' ? ['undo'] : ['undo', 'redo'])) {
       const text = undoLabel({ ...entry(kind), args }, direction);
       assert.ok(!text.includes(kind) && !/worktree |ops |refs |patch |reflog /.test(text) && /^(Undo|Redo) /.test(text), `${kind}: ${text}`);
     }

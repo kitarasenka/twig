@@ -13,7 +13,7 @@ import { HISTORY_REFS } from './history-refs.js';
  *   pattern (POSIX extended regex, Git's own);
  * - `message` — the subject and body, literal and case-insensitive;
  * - `author` — the name or the email, literal and case-insensitive.
- * The first two read the patch too, so the caller can show where it matched.
+ * For the first two, callers can request the matching parts of the patch.
  */
 export const PICKAXE_MODES = Object.freeze(['code', 'regex', 'message', 'author']);
 export const PATCH_MODES = Object.freeze(['code', 'regex']);
@@ -44,24 +44,24 @@ const SELECT = {
 };
 
 /**
- * The argv that finds the first `limit` matching commits, as hashes only. A
- * search is two runs of Git: this one walks history, and buildPickaxeShowArgv
- * prints just one page — so a later page never makes Git print the patches
- * of every page before it. There is no `--skip`: with `-S`/`-G` Git skips
+ * For a summary, print commit headers directly. For patches, walk just the
+ * hashes here and let buildPickaxeShowArgv read the current page, so earlier
+ * pages never have to print patches again. With `-S`/`-G` Git skips
  * walked commits before the pickaxe filters them, while `--max-count` counts
  * matches, so pages are cut from this list instead (see searchCommits).
  * `revision` is a validated name after `--end-of-options`; `all` reads every
  * branch and tag the way the graph does (stash and 🌱 Twig's own refs left
  * out). A pathspec is `:(literal)` — a file, or a folder and everything under it.
- * @param {{ query: string, mode: string, revision?: ?string, all?: boolean, path?: ?string, limit: number }} options
+ * @param {{ query: string, mode: string, revision?: ?string, all?: boolean, path?: ?string, limit: number, diffs?: boolean }} options
  */
-export function buildPickaxeArgv({ query, mode, revision = 'HEAD', all = false, path = null, limit }) {
+export function buildPickaxeArgv({ query, mode, revision = 'HEAD', all = false, path = null, limit, diffs = true }) {
   validateSearchQuery(query);
   if (!PICKAXE_MODES.includes(mode)) throw new TypeError('Unknown search mode');
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMIT_MAX) throw new TypeError('Invalid limit');
   if (path !== null) validateFile(path);
   const where = all ? [...HISTORY_REFS] : ['--end-of-options', validateRevision(revision)];
-  return ['log', '--topo-order', ...SELECT[mode](query), '--format=%H', `--max-count=${limit}`,
+  const format = diffs ? ['--format=%H'] : ['--no-patch', `--format=${FORMAT}`];
+  return ['log', '--topo-order', ...SELECT[mode](query), ...format, `--max-count=${limit}`,
     ...where, '--', ...(path === null ? [] : [`:(literal)${path}`])];
 }
 
@@ -128,9 +128,14 @@ function failure(result, mode) {
  */
 export async function searchCommits({ cwd, log, signal = null, skip = 0, limit, context = 3, ...options }) {
   if (!Number.isInteger(skip) || skip < 0 || skip + limit + 1 > LIMIT_MAX) throw new TypeError('Invalid skip');
-  const found = await runGit({ argv: buildPickaxeArgv({ ...options, limit: skip + limit + 1 }), cwd, log, operation: 'Search history', signal });
+  const diffs = options.diffs !== false && PATCH_MODES.includes(options.mode);
+  const found = await runGit({ argv: buildPickaxeArgv({ ...options, diffs, limit: skip + limit + 1 }), cwd, log, operation: 'Search history', signal });
   if (found.cancelled) return { cancelled: true, commits: [], nextSkip: null };
   if (found.code !== 0) throw failure(found, options.mode);
+  if (!diffs) {
+    const matches = parsePickaxeLog(found.stdout).slice(skip);
+    return { cancelled: false, commits: matches.slice(0, limit), nextSkip: matches.length > limit ? skip + limit : null };
+  }
   const oids = found.stdout.split('\n').filter(Boolean).slice(skip);
   const more = oids.length > limit;
   const page = more ? oids.slice(0, limit) : oids;

@@ -177,10 +177,10 @@ export function createToolContext({ repositories, journal, getActiveId, getUiCon
     /**
      * The same context for one client session: its working directory, as the
      * bridge reported it, becomes the repository tools read by default.
-     * @param {{ cwd?: ?string }} client
+     * @param {{ cwd?: ?string, snapshots?: object }} client
      */
     forClient(client) {
-      return client?.cwd ? { ...this, repository: selector => repository(selector, client) } : this;
+      return { ...this, repository: selector => repository(selector, client), snapshots: client.snapshots };
     },
     activeId: getActiveId,
     ui: getUiContext,

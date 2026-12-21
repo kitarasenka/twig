@@ -11,6 +11,7 @@ export const ERROR_CODES = Object.freeze([
   'COMMIT_NOT_FOUND',
   'REF_NOT_FOUND',
   'INVALID_ARGUMENT',
+  'SNAPSHOT_EXPIRED',
   'OUTPUT_TOO_LARGE',
   'GIT_OPERATION_FAILED',
   // propose_commit / await_commit only.

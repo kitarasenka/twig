@@ -129,7 +129,7 @@ export async function searchHistory(ctx, args) {
   try {
     page = await searchCommits({
       cwd: repo.path, log: ctx.log, signal: controller.signal,
-      query, mode: args.mode, revision, all: args.all, path, limit: args.limit, skip, context: args.contextLines
+      query, mode: args.mode, revision, all: args.all, path, limit: args.limit, skip, context: args.contextLines, diffs: args.diffs
     });
   } catch (error) {
     if (error instanceof SearchPatternError) throw new McpError('INVALID_ARGUMENT', `Git cannot use that pattern: ${error.message}`);
@@ -147,7 +147,7 @@ export async function searchHistory(ctx, args) {
   if (!page.commits.length) lines[0] = `${where}: no commits ${skip ? 'left ' : ''}${DESCRIBE[args.mode](query)}`;
   const files = page.commits.flatMap(commit => commit.files);
   for (const file of files) file.parsed = parseFilePatchV1(file.patch);
-  const matcher = PATCH_MODES.includes(args.mode)
+  const matcher = files.length && PATCH_MODES.includes(args.mode)
     ? lineMatcher(args.mode, query, files.flatMap(file => file.parsed.hunks.flatMap(hunk => hunk.lines.filter(line => line.kind !== 'context').map(line => line.text))))
     : null;
   // Commits go in whole while they fit. The first always goes in, its files

@@ -134,9 +134,33 @@ try {
   assert.ok(changes.startsWith(`repository: ${demo.path}\nnote: Your working directory `), changes.slice(0, 300));
   assert.deepEqual(changes.split('\n').filter(line => line.startsWith('## ')).map(line => line.split(' ')[1] + ' ' + line.split(' ').at(-1)).sort(), ['? notes.todo', 'M README.md']);
   assert.ok(changes.includes('\n@@ '), 'the patches are in the same answer');
+  const selected = await bridge.tool('list_changes', { repository: demo.path, diffs: true, paths: ['README.md', 'notes.todo'], excludePaths: ['notes.todo'] });
+  assert.match(selected, /## M .* README\.md\n@@ /);
+  assert.doesNotMatch(selected, /notes\.todo/);
+  const overview = await bridge.tool('list_changes', { repository: demo.path, outline: true });
+  const since = /^snapshot (s\d+)/m.exec(overview)[1];
+  const noteNumber = /notes\.todo\n +#(\d+) /.exec(overview)[1];
+  const notePath = path.join(demo.path, 'notes.todo');
+  const originalNote = await readFile(notePath, 'utf8');
+  try {
+    await writeFile(notePath, originalNote + '\nReview snapshot check\n');
+    const delta = await bridge.tool('list_changes', { repository: demo.path, since });
+    assert.match(delta, /untracked delta[\s\S]*\+Review snapshot check/);
+    assert.doesNotMatch(delta, /README\.md/);
+    const frozen = await bridge.tool('list_changes', { repository: demo.path, hunks: `${since}:${noteNumber}` });
+    assert.match(frozen, /notes\.todo\n@@ /);
+    assert.doesNotMatch(frozen, /Review snapshot check/);
+  } finally {
+    await writeFile(notePath, originalNote);
+  }
   const top = await bridge.tool('get_commit', { repository: demo.path, hash: 'HEAD' });
   assert.match(top, /^[0-9a-f]{40} Refine the workspace layout\n/);
   assert.match(top, /\n## M \+\d+ -\d+ \S+\n@@ /, 'the commit comes with its patch');
+  const only = await bridge.tool('get_commit', { repository: demo.path, hash: 'HEAD', paths: ['README.md'] });
+  assert.match(only, /filtered: 1 file, .*:\n## M .* README\.md\n@@ /);
+  const headers = await bridge.tool('search_history', { repository: demo.path, query: 'Keep the details close', diffs: false });
+  assert.match(headers, /[0-9a-f]{12} .*: Refine the workspace layout/);
+  assert.doesNotMatch(headers, /## |@@ /);
   const found = await bridge.tool('search_history', { repository: demo.path, query: 'Add keyboard navigation to commit details', mode: 'message' });
 
   // What is selected follows the window.

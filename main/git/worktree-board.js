@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { runGit } from './exec.js';
 import { limited } from './limited.js';
+import { withEverythingStaged } from './stage.js';
+import { stampFiles } from './undo-snapshot.js';
 import { parseStatusV2 } from './status-parser.js';
 import { buildStatusArgv, loadUntrackedDiff } from './worktree.js';
 import { parseNumstat } from './numstat.js';
@@ -449,6 +451,7 @@ export async function squashWorktree({ cwd, log, folder, message, branchOid, bas
   validateOid(branchOid); validateOid(baseOid);
   const check = validateCommitMessage(message);
   if (!check.valid) throw new TypeError(check.error);
+  if ((await agentWorktree({ cwd, log, folder })).entry.forged) throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
   const plan = await planSquash({ cwd, log, folder });
   if (plan.problem) return { ok: false, message: plan.problem };
   if (plan.branchOid !== branchOid || plan.baseOid !== baseOid) return { ok: false, moved: true, message: ui`${plan.branch} or ${plan.base} moved since you opened this. Review it again.` };
@@ -481,6 +484,85 @@ export async function squashWorktree({ cwd, log, folder, message, branchOid, bas
   return { ok: true, oid: head, branch: plan.branch, base: plan.base, basePath: target };
 }
 
+/** No ref is written: this commit only carries a snapshot to merge --squash. */
+const APPLY_IDENTITY = {
+  GIT_AUTHOR_NAME: '🌱 Twig', GIT_AUTHOR_EMAIL: 'twig@localhost',
+  GIT_COMMITTER_NAME: '🌱 Twig', GIT_COMMITTER_EMAIL: 'twig@localhost'
+};
+
+/** Status, index entries and metadata catch edits, staging, new files and conflicts. */
+async function worktreeFingerprint(entry, log) {
+  const raw = await read(entry, log, buildStatusArgv({ allUntracked: true }), 'Read the worktree before apply');
+  const index = await read(entry, log, ['ls-files', '--stage', '-z'], 'Read the worktree index before apply');
+  const paths = parseStatusV2(raw).entries.map(item => item.path);
+  const files = await stampFiles({ cwd: entry.path, paths });
+  return createHash('sha256').update(raw).update(index).update(files).digest('hex');
+}
+
+/** These placeholders are outputs of the preceding commands, never shell substitutions. */
+export function applyCommands(head, git = []) {
+  return [['add', '--all'], ['write-tree'], ['commit-tree', '--no-gpg-sign', '<tree>', '-p', validateOid(head), '-F', '-'],
+    ['merge', '--squash', '--no-autostash', '<snapshot>']].map((argv, index) => index < 3 ? [...git, ...argv] : argv);
+}
+
+export async function planApply({ cwd, log, folder }) {
+  const { entry, main, base } = await agentWorktree({ cwd, log, folder });
+  if (entry.forged) throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
+  const plan = { folder: entry.path, branch: entry.branch, base, basePath: main.path, branchOid: entry.head, baseOid: main.head,
+    fingerprint: await worktreeFingerprint(entry, log), files: [], commands: entry.head ? applyCommands(entry.head, entry.git) : [], problem: null, warnings: [] };
+  if (!base) return { ...plan, problem: ui`The main worktree is not on a branch, so there is nothing to apply to.` };
+  if (entry.branch === base) return { ...plan, problem: ui`This worktree is on ${base} itself.` };
+  const review = await loadWorktreeReview({ cwd, log, folder });
+  plan.files = review.files;
+  const operation = await loadOperationState({ cwd: main.path, log });
+  if (operation.kind !== 'none') return { ...plan, problem: `${ui`${base} is in the middle of an operation.`} ${finishFirst(operation.kind)}` };
+  const there = await readChanges(main.path, log);
+  if (there.conflicts) return { ...plan, problem: ui`${base} has unresolved conflicts. Resolve them first.` };
+  if (there.staged) return { ...plan, problem: ui`${base} has staged changes. Commit or unstage them before applying a worktree.` };
+  if (!plan.files.length) return { ...plan, problem: ui`This worktree has no changes to apply.` };
+  if (there.files) plan.warnings.push(ui`${base} has uncommitted files. Git stops if apply would change any of them.`);
+  return plan;
+}
+
+/** Commits, unstaged work and new files, staged in the base without moving its HEAD. */
+export async function applyWorktree({ cwd, log, folder, branchOid, baseOid, fingerprint }) {
+  validateOid(branchOid); validateOid(baseOid);
+  if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) throw new TypeError('Invalid apply fingerprint');
+  const plan = await planApply({ cwd, log, folder });
+  const moved = () => ({ ok: false, moved: true, plan, message: ui`The worktree or its base changed. Review the new plan before applying.` });
+  if (plan.branchOid !== branchOid || plan.baseOid !== baseOid || plan.fingerprint !== fingerprint) return moved();
+  if (plan.problem) return { ok: false, message: plan.problem };
+  const { entry } = await agentWorktree({ cwd, log, folder });
+  let snapshot;
+  try {
+    snapshot = await withEverythingStaged({ cwd: entry.path, log, git: entry.git }, async env => {
+      const run = async (argv, stdin = null) => {
+        const result = await runGit({ cwd: entry.path, log, env: { ...env, ...APPLY_IDENTITY }, argv: [...entry.git, ...argv], stdin,
+          operation: 'Snapshot the worktree for apply (temporary index, 🌱 Twig identity)' });
+        if (result.code !== 0) throw new Error(gitReason(result));
+        return result.stdout.trim();
+      };
+      const tree = await run(['write-tree']);
+      return run(['commit-tree', '--no-gpg-sign', tree, '-p', branchOid, '-F', '-'], '🌱 Twig worktree apply snapshot\n');
+    });
+  } catch (error) { return { ok: false, message: ui`Could not snapshot the worktree: ${error.message}. Nothing changed.` }; }
+  // Catch an agent writing while add read the files, and the base moving while the snapshot was made.
+  const latest = await planApply({ cwd, log, folder });
+  if (latest.branchOid !== branchOid || latest.baseOid !== baseOid || latest.fingerprint !== fingerprint) return { ...moved(), plan: latest };
+  if (latest.problem) return { ok: false, message: latest.problem };
+  const result = await runGit({ cwd: plan.basePath, log, argv: ['merge', '--squash', '--no-autostash', snapshot], operation: 'Apply the worktree to the base without committing' });
+  if (result.code !== 0) {
+    const after = parseStatusV2(await read(plan.basePath, log, buildStatusArgv(), 'Read the base after apply'));
+    const conflicts = after.entries.filter(item => item.kind === 'unmerged').map(item => item.path);
+    const restored = await runGit({ cwd: plan.basePath, log, argv: ['reset', '--merge'], operation: 'Put the base back after apply did not finish' });
+    if (restored.code !== 0) throw new Error(ui`Git could not put the base back. Inspect the command console before continuing.`);
+    return { ok: false, conflicts, message: conflicts.length
+      ? ui`Applying the worktree conflicts in ${conflicts.join(', ')}. Nothing changed.`
+      : ui`Git refused apply: ${gitReason(result)}. Nothing changed.` };
+  }
+  return { ok: true, branch: plan.branch, base: plan.base, basePath: plan.basePath };
+}
+
 /**
  * Removes a worktree whose work is in the base, and its branch with it. Git
  * refuses while the worktree has uncommitted files; the branch is deleted
@@ -490,6 +572,7 @@ export async function squashWorktree({ cwd, log, folder, message, branchOid, bas
  */
 export async function finishWorktree({ cwd, log, folder }) {
   const { entry, base } = await agentWorktree({ cwd, log, folder });
+  if (entry.forged) throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
   if (!entry.branch || !base) return { ok: false, message: ui`This worktree is not on a branch next to a base branch.` };
   const records = await readSquashRecords(cwd, log);
   const counts = (await readDivergence({ cwd, log, base, branches: [entry.branch] })).get(entry.branch);

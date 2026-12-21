@@ -78,6 +78,10 @@ export function buildUndoPlan(entry, direction) {
     return { commands: [undo ? ['update-ref', '-d', ref, args[1]] : ['update-ref', ref, args[1], '0'.repeat(args[1].length)]], destructive: false,
       explanation: undo ? ui`Deletes the tag ${args[0]} that was just created.` : ui`Creates the tag ${args[0]} again.` };
   }
+  if (kind === 'worktrees:apply') {
+    if (!undo) throw new Error(ui`Apply has no Redo. Apply the worktree again to take a new snapshot.`);
+    return { commands: [['reset', '--merge']], destructive: false, explanation: ui`Restores the base before apply, keeping its unrelated uncommitted files.` };
+  }
   if (kind === 'worktree:commit' || kind === 'ops:reword') {
     // A reword always has a commit under it; only a first commit undoes to nothing.
     commands = undo && !before.head ? [['update-ref', '-d', 'HEAD', after.head]]
@@ -111,7 +115,7 @@ export function buildUndoPlan(entry, direction) {
 }
 
 /** The actions Undo can reverse; every other action that changes the repository ends the chain. */
-export const UNDOABLE_KINDS = Object.freeze(['worktree:discard', 'worktree:restore-discard', 'worktree:ignore', 'reflog:move-branch', 'refs:create-tag', 'worktree:commit', 'ops:reword', 'ops:reset', 'ops:merge',
+export const UNDOABLE_KINDS = Object.freeze(['worktrees:apply', 'worktree:discard', 'worktree:restore-discard', 'worktree:ignore', 'reflog:move-branch', 'refs:create-tag', 'worktree:commit', 'ops:reword', 'ops:reset', 'ops:merge',
   'ops:revert', 'ops:cherry-pick', 'ops:cherry-pick-many', 'ops:revert-many', 'patch:am', 'refs:checkout', 'refs:create-branch', 'stash:push', 'stash:pop', 'stash:apply']);
 
 /** Actions that change only the index. An inverse that does not read the index survives them. */
@@ -139,6 +143,7 @@ export function entryFiles({ kind, args }) {
 const short = oid => (oid ? oid.slice(0, 7) : '');
 const place = state => state.branch || short(state.head);
 const LABELS = {
+  'worktrees:apply': () => [ui`Undo applying the worktree`, ui`Apply has no Redo. Apply the worktree again to take a new snapshot.`],
   'worktree:commit': ({ after }) => [ui`Undo commit ${short(after.head)}`, ui`Redo commit ${short(after.head)}`],
   'ops:reword': ({ after }) => [ui`Undo the new message of ${short(after.head)}`, ui`Redo the new message of ${short(after.head)}`],
   'ops:reset': ({ before, after }) => [ui`Undo the reset: back to ${short(before.head)}`, ui`Redo the reset to ${short(after.head)}`],
@@ -191,6 +196,8 @@ export function inverseReason(kind, before, after, args) {
     if (args[0] === 'mixed' && before.staged) return ui`This reset unstaged changes, which Undo cannot put back in the index. The commits are still in Reflog.`;
   }
   if (kind === 'submodules:update') return ui`Updating submodules moves their checkouts. Undo does not move them back.`;
+  if (kind === 'worktrees:apply') return null;
+  if (kind === 'worktrees:unlock') return ui`Unlocking a worktree ends the Undo chain.`;
   if (kind.startsWith('worktrees:')) return ui`Adding or removing a worktree ends the Undo chain.`;
   if (kind === 'patch:apply') return ui`A patch applied to the files ends the Undo chain. Its changes can be discarded like any other.`;
   if (['ops:merge', 'ops:revert', 'ops:cherry-pick', 'ops:cherry-pick-many', 'ops:revert-many', 'patch:am'].includes(kind) && (!before.clean || !after.clean)) return ui`This operation included working-tree changes; a hard reset would lose them.`;

@@ -166,7 +166,7 @@ export class UndoService {
       try { result = await action(); } catch (error) { failure = error; }
       const after = await captureState({ cwd, log: this.log });
       const changed = before.digest !== after.digest;
-      const irreversibleAttempt = attempted();
+      const irreversibleAttempt = attempted() || (kind === 'worktrees:unlock' && !failure && result?.ok);
       if (changed || irreversibleAttempt) {
         let reason = inverseReason(kind, before, after, args);
         if (failure || result?.ok === false) reason = ui`The operation did not finish normally. Continue or abort it explicitly.`;
@@ -227,6 +227,10 @@ export class UndoService {
       }
       const after = stored(entry.kind, await captureState({ cwd, log: this.log }));
       if (undoScope(entry.kind) === 'files') after.files = await captureFiles({ cwd, paths: entryFiles(entry) });
+      if (entry.kind === 'worktrees:apply') {
+        this.#break(cwd, ui`Apply was undone. Apply the worktree again to take a new snapshot; the earlier Undo chain has ended.`);
+        return { ok: true, cancelled: false };
+      }
       state[direction].pop();
       if (direction === 'undo') { entry.redoState = after; state.redo.push(entry); }
       else { entry.before = entry.redoState; entry.after = after; state.undo.push(entry); }

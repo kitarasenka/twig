@@ -56,13 +56,13 @@
           <div class="demo-result neutral step-enter"><span class="step-icon">✓</span><div><strong>Ответ про коммит на вашем экране</strong><span>Два вызова и ни одного хэша в чате.</span></div></div>
         </div>
         <div class="demo-panel" id="demo-search">
-          <div class="demo-panel-heading"><span class="eyebrow">ЗАМЕР · CLAUDE OPUS 5.5</span><span class="branch-pill">search_history</span></div>
+          <div class="demo-panel-heading"><span class="eyebrow">ЗАМЕР · O200K_BASE</span><span class="branch-pill">search_history</span></div>
           <h2>«Когда добавили или убрали requestAnimationFrame?»</h2>
-          <p class="demo-description">9 коммитов в истории. Сколько токенов прочитал агент.</p>
-          <div class="meter step-enter"><div class="meter-row"><code>git log -S… -p</code><strong>189 272</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-git" width="100" height="6"/></svg></div>
-          <div class="meter step-enter"><div class="meter-row"><code>git log -S… -p | grep -C3</code><strong>4 745</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-track" width="100" height="6"/><rect class="bar-git" width="2.5" height="6"/></svg></div>
-          <div class="meter is-twig step-enter"><div class="meter-row"><code>search_history</code><strong>2 992</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-track" width="100" height="6"/><rect class="bar-twig" width="1.6" height="6"/></svg></div>
-          <div class="demo-result neutral step-enter"><span class="step-icon">↓</span><div><strong>−98 % токенов, один вызов</strong><span>Строки вокруг совпадений, а не все диффы. На пяти запросах в 3–63 раза меньше.</span></div></div>
+          <p class="demo-description">9 коммитов в истории Ghost Garden. Токены на запрос и ответ с фрагментами кода.</p>
+          <div class="meter step-enter"><div class="meter-row"><code>git log -S… -p</code><strong>118 391</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-git" width="100" height="6"/></svg></div>
+          <div class="meter step-enter"><div class="meter-row"><code>Короткий git log + grep</code><strong>2 260</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-track" width="100" height="6"/><rect class="bar-git" width="1.9" height="6"/></svg></div>
+          <div class="meter is-twig step-enter"><div class="meter-row"><code>search_history</code><strong>1 830</strong></div><svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-track" width="100" height="6"/><rect class="bar-twig" width="1.5" height="6"/></svg></div>
+          <div class="demo-result neutral step-enter"><span class="step-icon">↓</span><div><strong>−19% к Git с фильтром</strong><span>Если загрузить шесть схем чтения и инструкцию, первый запрос займёт 3 011 токенов.</span></div></div>
         </div>
         <div class="demo-panel" id="demo-commit">
           <div class="demo-panel-heading"><span class="eyebrow">ОКНО 🌱 TWIG</span><span class="branch-pill">propose_commit</span></div>

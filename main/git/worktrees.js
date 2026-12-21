@@ -157,7 +157,7 @@ export async function findWorktree({ cwd, log, path: wanted }) {
 
 /** The worktree of this folder in a list already read. */
 export function pickWorktree(list, wanted) {
-  if (typeof wanted !== 'string' || !path.isAbsolute(wanted)) throw new TypeError('Invalid worktree folder');
+  if (typeof wanted !== 'string' || wanted.length > 4096 || wanted.includes('\0') || !path.isAbsolute(wanted)) throw new TypeError('Invalid worktree folder');
   const found = list.find(entry => path.resolve(entry.path) === path.resolve(wanted));
   if (!found) throw new TypeError(ui`There is no such worktree.`);
   return found;
@@ -168,6 +168,7 @@ export async function removeWorktree({ cwd, log, path: folder, force = false }) 
   const found = await findWorktree({ cwd, log, path: folder });
   if (found.main) throw new Error(ui`The main worktree cannot be removed; it holds the repository itself.`);
   if (found.current) throw new Error(ui`This worktree is the one open in this tab. Remove it from another worktree’s tab.`);
+  if (!(await linkedCheckouts({ cwd, log })).get(canonicalFolder(found.path))?.intact) throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
   const result = await runGit({ cwd, log, argv: buildWorktreeRemoveArgv(found.path, force), operation: `Remove worktree ${path.basename(found.path)}` });
   if (result.code !== 0) {
     const dirty = /contains modified or untracked files|is dirty/.test(result.stderr);
@@ -181,4 +182,13 @@ export async function removeWorktree({ cwd, log, path: folder, force = false }) 
 export async function pruneWorktrees({ cwd, log }) {
   const result = await runGit({ cwd, log, argv: ['worktree', 'prune'], operation: 'Prune missing worktrees' });
   return result.code === 0 ? { ok: true, message: null } : { ok: false, message: ui`git worktree prune did not finish. Show output in the console.` };
+}
+
+/** Unlock only a listed, intact linked worktree. */
+export async function unlockWorktree({ cwd, log, folder }) {
+  const found = await findWorktree({ cwd, log, path: folder });
+  if (found.main || found.bare || found.prunable) throw new TypeError('Invalid worktree to unlock');
+  if (!(await linkedCheckouts({ cwd, log })).get(canonicalFolder(found.path))?.intact) throw new TypeError(ui`The .git file of this folder does not lead to its repository.`);
+  const result = await runGit({ cwd, log, argv: ['worktree', 'unlock', '--', found.path], operation: 'Unlock the worktree' });
+  return result.code === 0 ? { ok: true } : { ok: false, message: ui`Git refused to unlock the worktree. See the command console.` };
 }

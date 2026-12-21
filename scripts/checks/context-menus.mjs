@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EDITOR_PRESETS, applicationName, editorLabel, findEditorExecutable, isLaunchable, normalizeEditorSettings,
-  planOpen, resolveRepositoryFile, validPreset
+  planOpen, planOpenFolder, resolveRepositoryFile, validPreset
 } from '../../main/editor.js';
 import { EditorStore } from '../../main/editor-store.js';
 import { absolutePath, buildFileMenu, fileManagerName } from '../../renderer/src/features/diff/file-menu.js';
 import { buildRefMenu, buildSectionMenu } from '../../renderer/src/features/refs/ref-menu.js';
 import { buildCommitMenu, flatMenuItems, refActionItems } from '../../renderer/src/features/ops/commit-menu.js';
+
+import { buildWorktreeMenu } from '../../renderer/src/features/tools/worktree-menu.js';
 
 const A = '82df62445b05a04be53291bb36b5db80e46dad77';
 const B = 'ebb6e9d3dec115ba8b429d3b143db9d27777a083';
@@ -273,3 +275,36 @@ assert.doesNotMatch(ipc, /shell:\s*true/, 'the editor never runs through a shell
 assert.match(ipc, /shell:\s*false/);
 
 console.log('Context menu checks passed.');
+
+// The worktree menu is pure card data, including every disabled reason and both submenus.
+{
+  const card = { path: '/repo/agent', branch: 'agent/x', head: A, ahead: 2, changes: { files: 1 } };
+  const other = { path: '/repo/other', branch: 'agent/y', head: B };
+  const { calls, handlers } = recorder();
+  const menu = (extra = {}) => buildWorktreeMenu({ card, base: 'main', others: [card, other, { main: true, path: '/repo' }],
+    platform: 'darwin', editor: 'Visual Studio Code', handlers, ...extra });
+  assert.deepEqual(keys(menu()), ['show', 'open', 'compare', 'board', 'squash', 'apply', 'reveal', 'editor', 'copy', 'remove']);
+  assert.equal(menu().filter(item => item.separator).length, 3);
+  assert.deepEqual(keys(byKey(menu(), 'copy').submenu), ['copy-path', 'copy-branch', 'copy-sha', 'copy-launch']);
+  assert.equal(byKey(menu(), 'compare').submenu.length, 1);
+  byKey(menu(), 'compare').submenu[0].run(); assert.deepEqual(calls.pop(), ['board', card.path, other.path]);
+  byKey(menu(), 'copy').submenu.at(-1).run(); assert.deepEqual(calls.pop(), ['copy', "cd '/repo/agent' && claude"]);
+  assert.ok(!keys(menu({ editor: 'System default' })).includes('editor'));
+  assert.equal(byKey(menu({ editor: { preset: 'custom', label: 'Nova' } }), 'editor').text, 'Open folder in Nova');
+  assert.equal(byKey(menu({ platform: 'win32' }), 'reveal').text, 'Show in Explorer');
+  assert.equal(byKey(menu({ platform: 'linux' }), 'reveal').text, 'Show in file manager');
+  for (const key of ['squash', 'apply', 'remove']) assert.match(byKey(menu({ card: { ...card, forged: true } }), key).reason, /does not lead/);
+  assert.deepEqual(keys(menu({ card: { ...card, main: true, locked: 'why' } })), ['show', 'open', 'compare', 'board', 'reveal', 'editor', 'copy']);
+  const locked = menu({ card: { ...card, locked: 'portable disk' } });
+  assert.deepEqual(keys(locked).slice(-2), ['unlock', 'remove']);
+  assert.match(byKey(locked, 'remove').reason, /Choose Unlock/); assert.equal(byKey(locked, 'unlock').reason, undefined);
+  assert.equal(byKey(menu({ card: { ...card, empty: true } }), 'remove').text, 'Remove worktree and branch…');
+  assert.equal(byKey(menu(), 'remove').danger, true);
+  assert.match(byKey(menu({ busy: true }), 'apply').reason, /Wait/);
+  assert.match(byKey(menu({ operation: { kind: 'rebase' } }), 'apply').reason, /Finish or abort/);
+  assert.match(byKey(menu({ card: { ...card, ahead: 0, changes: { files: 0 } } }), 'squash').reason, /No commits/);
+  assert.equal(byKey(menu({ card: { ...card, ahead: 0 } }), 'apply').reason, undefined, 'uncommitted alone can be applied');
+  assert.ok(byKey(menu({ card: { ...card, head: null } }), 'show').reason);
+  for (const platform of ['darwin', 'win32', 'linux']) assert.equal(planOpenFolder({ settings: { preset: 'system' }, folder: '/repo', platform }).kind, 'refused');
+  assert.deepEqual(planOpenFolder({ settings: { preset: 'vscode' }, folder: '/repo/a b', platform: 'darwin' }).args, ['-a', 'Visual Studio Code', '/repo/a b']);
+}
